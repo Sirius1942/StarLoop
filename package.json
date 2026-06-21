@@ -1,0 +1,16 @@
+{
+  "name": "ark-autobots-loop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "ralph-loop": "./bin/ralph-loop.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "ralph:status": "./bin/ralph-loop.mjs status",
+    "ralph:next": "./bin/ralph-loop.mjs next-ticket",
+    "ralph:once": "./bin/ralph-loop.mjs once",
+    "ralph:loop": "./bin/ralph-loop.mjs loop"
+  }
+}

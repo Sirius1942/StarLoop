@@ -1,0 +1,68 @@
+{
+  "scannedAt": "2026-01-01T00:00:00.000Z",
+  "root": "/fake/projects",
+  "summary": { "total": 3, "good": 2, "caution": 1, "avoid": 0 },
+  "groups": {
+    "good": [
+      {
+        "project": "alpha",
+        "dir": "/fake/projects/alpha",
+        "score": 11,
+        "category": "good",
+        "signals": ["has README", "has CLAUDE.md", "has package.json", "has test directory", "git working tree is clean"],
+        "warnings": [],
+        "fileCount": 42
+      },
+      {
+        "project": "P002",
+        "dir": "/fake/projects/P002",
+        "score": 9,
+        "category": "good",
+        "signals": ["has README", "has CLAUDE.md", "has package.json", "git working tree is clean"],
+        "warnings": [],
+        "fileCount": 30
+      }
+    ],
+    "caution": [
+      {
+        "project": "beta",
+        "dir": "/fake/projects/beta",
+        "score": 5,
+        "category": "caution",
+        "signals": ["has README", "has package.json"],
+        "warnings": ["not a git repository"],
+        "fileCount": 15
+      }
+    ],
+    "avoid": []
+  },
+  "projects": [
+    {
+      "project": "alpha",
+      "dir": "/fake/projects/alpha",
+      "score": 11,
+      "category": "good",
+      "signals": ["has README", "has CLAUDE.md", "has package.json", "has test directory", "git working tree is clean"],
+      "warnings": [],
+      "fileCount": 42
+    },
+    {
+      "project": "P002",
+      "dir": "/fake/projects/P002",
+      "score": 9,
+      "category": "good",
+      "signals": ["has README", "has CLAUDE.md", "has package.json", "git working tree is clean"],
+      "warnings": [],
+      "fileCount": 30
+    },
+    {
+      "project": "beta",
+      "dir": "/fake/projects/beta",
+      "score": 5,
+      "category": "caution",
+      "signals": ["has README", "has package.json"],
+      "warnings": ["not a git repository"],
+      "fileCount": 15
+    }
+  ]
+}

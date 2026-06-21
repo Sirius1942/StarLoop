@@ -1,0 +1,191 @@
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { nextTicketId, slugify, buildFilename, buildTicketContent } from '../bin/ticket-generator.mjs';
+
+const root = process.cwd();
+const tmpBase = join(root, 'logs', '.test-ticket-generator');
+
+before(() => mkdirSync(tmpBase, { recursive: true }));
+after(() => { if (existsSync(tmpBase)) rmSync(tmpBase, { recursive: true }); });
+
+// ---------------------------------------------------------------------------
+// Helper: create a temp tickets directory with given filenames
+// ---------------------------------------------------------------------------
+function makeTicketsDir(name, files = []) {
+  const dir = join(tmpBase, name);
+  mkdirSync(dir, { recursive: true });
+  for (const f of files) {
+    writeFileSync(join(dir, f), '---\nstatus: open\n---\n');
+  }
+  return dir;
+}
+
+// ---------------------------------------------------------------------------
+// Unit: nextTicketId
+// ---------------------------------------------------------------------------
+describe('ticket-generator', () => {
+  describe('nextTicketId', () => {
+    it('returns 001 for an empty tickets dir', () => {
+      const dir = makeTicketsDir('empty');
+      assert.equal(nextTicketId(dir), '001');
+    });
+
+    it('returns 001 for a non-existent dir', () => {
+      assert.equal(nextTicketId(join(tmpBase, 'no-such-dir')), '001');
+    });
+
+    it('returns max+1 padded to 3 digits', () => {
+      const dir = makeTicketsDir('with-tickets', [
+        '001-alpha.md',
+        '002-beta.md',
+        '005-gamma.md',
+      ]);
+      assert.equal(nextTicketId(dir), '006');
+    });
+
+    it('pads single-digit ids to 3 digits', () => {
+      const dir = makeTicketsDir('small-id', ['003-foo.md']);
+      assert.equal(nextTicketId(dir), '004');
+    });
+
+    it('handles non-numeric md files gracefully', () => {
+      const dir = makeTicketsDir('mixed', ['001-a.md', 'README.md']);
+      // README.md has no numeric prefix → ignored
+      assert.equal(nextTicketId(dir), '002');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Unit: slugify
+  // -------------------------------------------------------------------------
+  describe('slugify', () => {
+    it('lowercases and replaces spaces with dashes', () => {
+      assert.equal(slugify('Hello World'), 'hello-world');
+    });
+
+    it('collapses multiple separators', () => {
+      assert.equal(slugify('Add  Ticket  Generator'), 'add-ticket-generator');
+    });
+
+    it('strips leading/trailing dashes', () => {
+      assert.equal(slugify('  leading and trailing  '), 'leading-and-trailing');
+    });
+
+    it('handles special characters', () => {
+      assert.equal(slugify('Fix: auth/login bug (v2)'), 'fix-auth-login-bug-v2');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Unit: buildFilename
+  // -------------------------------------------------------------------------
+  describe('buildFilename', () => {
+    it('combines id and slug', () => {
+      assert.equal(buildFilename('012', 'My Feature'), '012-my-feature.md');
+    });
+
+    it('zero-padded id is preserved', () => {
+      assert.equal(buildFilename('001', 'First'), '001-first.md');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Unit: buildTicketContent
+  // -------------------------------------------------------------------------
+  describe('buildTicketContent', () => {
+    it('includes correct front-matter', () => {
+      const content = buildTicketContent('012', 'Test Ticket', 7);
+      assert.ok(content.startsWith('---\n'), 'starts with front-matter');
+      assert.ok(content.includes('id: 012'), 'id field');
+      assert.ok(content.includes('status: open'), 'status open');
+      assert.ok(content.includes('priority: 7'), 'priority field');
+    });
+
+    it('includes the title as H1', () => {
+      const content = buildTicketContent('012', 'My New Feature', 5);
+      assert.ok(content.includes('# My New Feature'), 'H1 title');
+    });
+
+    it('includes standard completion evidence', () => {
+      const content = buildTicketContent('012', 'Ticket', 5);
+      assert.ok(content.includes('claude-start'), 'mentions claude-start');
+      assert.ok(content.includes('claude-finish'), 'mentions claude-finish');
+      assert.ok(content.includes('exitCode'), 'mentions exitCode');
+      assert.ok(content.includes('npm test'), 'mentions npm test');
+      assert.ok(content.includes('ralph-loop.mjs once'), 'mentions ralph-loop.mjs once');
+    });
+
+    it('uses custom requirements text when provided', () => {
+      const content = buildTicketContent('013', 'Custom Req', 5, 'Do the thing right.');
+      assert.ok(content.includes('Do the thing right.'), 'custom requirements body present');
+      assert.ok(!content.includes('<!-- Describe what needs to be done. -->'), 'placeholder absent');
+    });
+
+    it('preserves default placeholder when requirements omitted', () => {
+      const content = buildTicketContent('014', 'Default Req', 5);
+      assert.ok(content.includes('<!-- Describe what needs to be done. -->'), 'default placeholder present');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // CLI integration
+  // -------------------------------------------------------------------------
+  it('CLI exits 2 with no arguments', () => {
+    const result = spawnSync('node', [join(root, 'bin', 'ticket-generator.mjs')], { encoding: 'utf8' });
+    assert.equal(result.status, 2);
+  });
+
+  it('CLI --dry-run prints target path and content without writing', () => {
+    const dir = makeTicketsDir('cli-dry-run', ['001-existing.md']);
+    const result = spawnSync(
+      'node',
+      [join(root, 'bin', 'ticket-generator.mjs'), '--title=Dry Run Test', '--priority=3', '--dry-run'],
+      { encoding: 'utf8', env: { ...process.env, RALPH_TICKETS_DIR: dir } },
+    );
+    assert.equal(result.status, 0, `exited ${result.status}: ${result.stderr}`);
+    assert.ok(result.stdout.includes('target:'), `should print target path: ${result.stdout}`);
+    assert.ok(result.stdout.includes('dry-run'), `should mention dry-run: ${result.stdout}`);
+    assert.ok(result.stdout.includes('id: 002'), `content should have id 002: ${result.stdout}`);
+    // No file should be written
+    const files = readdirSync(dir).filter((f) => f !== '001-existing.md');
+    assert.equal(files.length, 0, 'dry-run should not write any file');
+  });
+
+  it('CLI writes a new ticket file', () => {
+    const dir = makeTicketsDir('cli-write', ['001-a.md', '002-b.md']);
+    const result = spawnSync(
+      'node',
+      [join(root, 'bin', 'ticket-generator.mjs'), '--title=New Ticket', '--priority=8'],
+      { encoding: 'utf8', env: { ...process.env, RALPH_TICKETS_DIR: dir } },
+    );
+    assert.equal(result.status, 0, `exited ${result.status}: ${result.stderr}`);
+    const files = readdirSync(dir).filter((f) => f.startsWith('003-'));
+    assert.equal(files.length, 1, 'should create one file with id 003');
+    assert.ok(files[0].endsWith('.md'), 'file should be a .md file');
+    assert.ok(files[0].includes('new-ticket'), `filename should contain slug: ${files[0]}`);
+  });
+
+  it('CLI --dry-run with --requirements includes custom text', () => {
+    const dir = makeTicketsDir('cli-requirements-dry-run', ['001-existing.md']);
+    const result = spawnSync(
+      'node',
+      [
+        join(root, 'bin', 'ticket-generator.mjs'),
+        '--title=Demo Requirements',
+        '--requirements=Demo body',
+        '--dry-run',
+      ],
+      { encoding: 'utf8', env: { ...process.env, RALPH_TICKETS_DIR: dir } },
+    );
+    assert.equal(result.status, 0, `exited ${result.status}: ${result.stderr}`);
+    assert.ok(result.stdout.includes('Demo body'), `output should contain custom requirements: ${result.stdout}`);
+    assert.ok(!result.stdout.includes('<!-- Describe what needs to be done. -->'), 'placeholder should be absent');
+  });
+
+  it('ticket-generator.mjs exists', () => {
+    assert.equal(existsSync(join(root, 'bin', 'ticket-generator.mjs')), true);
+  });
+});

@@ -1,0 +1,87 @@
+{
+  "scannedAt": "2026-01-01T00:00:00.000Z",
+  "root": "/fake/projects",
+  "summary": { "total": 4, "good": 1, "caution": 2, "avoid": 1 },
+  "groups": {
+    "good": [
+      {
+        "project": "alpha",
+        "dir": "/fake/projects/alpha",
+        "score": 11,
+        "category": "good",
+        "signals": ["has README", "has CLAUDE.md", "has package.json", "has test directory", "git working tree is clean"],
+        "warnings": [],
+        "fileCount": 42
+      }
+    ],
+    "caution": [
+      {
+        "project": "beta",
+        "dir": "/fake/projects/beta",
+        "score": 5,
+        "category": "caution",
+        "signals": ["has README", "has package.json"],
+        "warnings": ["not a git repository"],
+        "fileCount": 15
+      },
+      {
+        "project": "gamma",
+        "dir": "/fake/projects/gamma",
+        "score": 3,
+        "category": "caution",
+        "signals": ["has README"],
+        "warnings": ["not a git repository", "no package manifest"],
+        "fileCount": 8
+      }
+    ],
+    "avoid": [
+      {
+        "project": "delta",
+        "dir": "/fake/projects/delta",
+        "score": -6,
+        "category": "avoid",
+        "signals": [],
+        "warnings": ["empty directory", "not a git repository"],
+        "fileCount": 0
+      }
+    ]
+  },
+  "projects": [
+    {
+      "project": "alpha",
+      "dir": "/fake/projects/alpha",
+      "score": 11,
+      "category": "good",
+      "signals": ["has README", "has CLAUDE.md", "has package.json", "has test directory", "git working tree is clean"],
+      "warnings": [],
+      "fileCount": 42
+    },
+    {
+      "project": "beta",
+      "dir": "/fake/projects/beta",
+      "score": 5,
+      "category": "caution",
+      "signals": ["has README", "has package.json"],
+      "warnings": ["not a git repository"],
+      "fileCount": 15
+    },
+    {
+      "project": "gamma",
+      "dir": "/fake/projects/gamma",
+      "score": 3,
+      "category": "caution",
+      "signals": ["has README"],
+      "warnings": ["not a git repository", "no package manifest"],
+      "fileCount": 8
+    },
+    {
+      "project": "delta",
+      "dir": "/fake/projects/delta",
+      "score": -6,
+      "category": "avoid",
+      "signals": [],
+      "warnings": ["empty directory", "not a git repository"],
+      "fileCount": 0
+    }
+  ]
+}
