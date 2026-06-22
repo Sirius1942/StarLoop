@@ -57,7 +57,7 @@ All are sequenced so that each ticket's output is consumed by the next.
 
 ### T-065 — Render `⚠️` prefix for alert rows in `refresh-starwheel-board.mjs`
 
-**Scope:** `/Users/sirius.chen/.openclaw/workspace/bumblebee-workspace/scripts/refresh-starwheel-board.mjs`, `tests/refresh-starwheel-board.test.js`
+**Scope:** `/path/to/your/workspace/scripts/refresh-starwheel-board.mjs`, `tests/refresh-starwheel-board.test.js`
 **Why now:** Completes the alert pipeline started in T-064; board refresh is idempotent so the change is safe.
 **Verification:** `npm test` — integration test confirms `⚠️` appears in board output for seeded failure.
 
@@ -103,7 +103,7 @@ node bin/audit-board-summary.mjs --json | head -5
 npm test
 
 # 4. Inspect the board
-cat /Users/sirius.chen/.openclaw/workspace/bumblebee-workspace/STARWHEEL_BOARD.md | head -40
+cat /path/to/your/workspace/STARWHEEL_BOARD.md | head -40
 ```
 
 All four commands should exit 0 with no failures before the first candidate ticket (T-063) is started.

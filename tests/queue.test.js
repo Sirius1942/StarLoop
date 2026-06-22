@@ -9,7 +9,11 @@ const ticketsDir = join(root, 'doc', 'tickets');
 const workspaceDir = join(root, '..');
 const refreshScript = join(workspaceDir, 'scripts', 'refresh-starwheel-board.mjs');
 
-describe('ark autobots loop queue', () => {
+const SKIP_REFRESH = !existsSync(refreshScript)
+  ? `refresh-starwheel-board.mjs not found at ${refreshScript}`
+  : false;
+
+describe('starloop queue', () => {
   it('has executable loop runner', () => {
     assert.equal(existsSync(join(root, 'bin', 'ralph-loop.mjs')), true);
   });
@@ -20,14 +24,14 @@ describe('ark autobots loop queue', () => {
     assert.ok(tickets.every((name) => /status: (open|done)/.test(readFileSync(join(ticketsDir, name), 'utf8'))));
   });
 
-  it('refresh-starwheel-board.mjs exists', () => {
+  it('refresh-starwheel-board.mjs exists', { skip: SKIP_REFRESH }, () => {
     assert.equal(existsSync(refreshScript), true);
   });
 
-  it('refresh-starwheel-board.mjs --dry-run includes ark-autobots-loop', () => {
+  it('refresh-starwheel-board.mjs --dry-run includes starloop', { skip: SKIP_REFRESH }, () => {
     const result = spawnSync('node', [refreshScript, '--dry-run'], { encoding: 'utf8', cwd: root });
     assert.equal(result.status, 0, `script exited ${result.status}: ${result.stderr}`);
-    assert.ok(result.stdout.includes('ark-autobots-loop'), 'output should mention ark-autobots-loop');
+    assert.ok(result.stdout.includes('starloop'), 'output should mention starloop');
     assert.ok(result.stdout.includes('# 星轮任务看板'), 'output should contain board header');
   });
 
@@ -47,9 +51,8 @@ describe('ark autobots loop queue', () => {
     assert.ok(Object.hasOwn(lastEntry, 'ticketId'), 'last audit entry should have ticketId field');
   });
 
-  it('ralph-loop.mjs --dry-run prompt includes Starwheel workspace targets and conditional Ark rule', () => {
-    // Ticket 052: prompt must explicitly list the local Starwheel/control-plane targets
-    // and must NOT treat the Ark repo as the unconditional default.
+  it('ralph-loop.mjs --dry-run prompt has correct structure and safety rules', () => {
+    // Verify the generic prompt structure after open-source cleanup.
     const result = spawnSync('node', [join(root, 'bin', 'ralph-loop.mjs'), 'once', '--dry-run'], {
       encoding: 'utf8',
       cwd: root,
@@ -57,12 +60,13 @@ describe('ark autobots loop queue', () => {
     });
     assert.equal(result.status, 0, `dry-run exited ${result.status}: ${result.stderr}`);
     const out = result.stdout;
-    // Starwheel board targets must appear
-    assert.ok(out.includes('STARWHEEL_BOARD.md'), 'prompt must list STARWHEEL_BOARD.md as an allowed target');
-    assert.ok(out.includes('refresh-starwheel-board.mjs'), 'prompt must list refresh-starwheel-board.mjs as an allowed target');
-    // Ark project must be conditional, not the default
-    assert.ok(out.includes('Only touch') && out.includes('方舟号'), 'prompt must mark Ark as conditional (Only touch ... 方舟号)');
-    // The default target is the queue repo, not Ark
+    // Core prompt structure must be present
     assert.ok(out.includes('The default target is this queue repository'), 'prompt must state the queue repo is the default target');
+    assert.ok(out.includes('Do not push to remotes'), 'prompt must include no-push safety rule');
+    assert.ok(out.includes('Do not send network requests'), 'prompt must include no-network safety rule');
+    assert.ok(out.includes('npm test'), 'prompt must mention npm test for validation');
+    // Must NOT contain any hardcoded personal paths
+    assert.ok(!out.includes('sirius.chen'), 'prompt must not contain hardcoded username');
+    assert.ok(!out.includes('bumblebee-workspace'), 'prompt must not contain hardcoded workspace name');
   });
 });

@@ -13,8 +13,8 @@
  *   --input=<file>   Path to a previously-generated scanner JSON report.
  *                    Mutually exclusive with --root.
  *   --root=<path>    Run the scanner live against this directory root.
- *                    Defaults to /Users/sirius.chen/Projects when neither
- *                    flag is provided.
+ *                    Defaults to STARLOOP_PROJECTS_ROOT env var, or current
+ *                    working directory if neither flag nor env var is set.
  *   --limit=<n>      Maximum ticket drafts to generate (default 3).
  *   --json           Emit a JSON array instead of human-readable text.
  *
@@ -26,7 +26,7 @@
  *
  * Constraints:
  *   - Read-only: never creates directories or modifies any project.
- *   - P002 and avoid-category projects are excluded.
+ *   - Projects matching STARLOOP_EXCLUDE_PATTERN (env var) and avoid-category projects are excluded.
  *   - Does not push, deploy, delete data, or touch credentials.
  *
  * Exits 0 always (draft tool, not a linter).
@@ -39,7 +39,7 @@ import { dirname } from 'node:path';
 import { buildCandidates } from './starwheel-planning-candidate.mjs';
 import { loadReport } from './starwheel-recommend.mjs';
 
-const DEFAULT_ROOT = '/Users/sirius.chen/Projects';
+const DEFAULT_ROOT = process.env.STARLOOP_PROJECTS_ROOT ?? null;
 
 // ── argument parsing ─────────────────────────────────────────────────────────
 
@@ -180,7 +180,7 @@ if (isMain) {
   // ── human-readable output ──────────────────────────────────────────────────
 
   console.log(`[starwheel-planning-ticket-draft] ${new Date().toISOString()}`);
-  console.log(`  ${drafts.length} ticket draft(s)  (P002 excluded; avoid skipped; limit=${limit})`);
+  console.log(`  ${drafts.length} ticket draft(s)  (excluded projects filtered; avoid skipped; limit=${limit})`);
   console.log('');
 
   if (drafts.length === 0) {

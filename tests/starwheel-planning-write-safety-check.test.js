@@ -100,21 +100,31 @@ describe('validateBatchPreview — fail', () => {
   });
 
   it('fails when title contains P002', () => {
-    const result = validateBatchPreview([
-      makeItem({ title: 'P002 commercialisation plan' }),
-    ]);
-    assert.equal(result.ok, false);
-    const check = result.checks.find((c) => c.name === 'no-p002');
-    assert.ok(check && !check.ok, 'no-p002 check should fail for P002 title');
+    process.env.STARLOOP_EXCLUDE_PATTERN = 'P002';
+    try {
+      const result = validateBatchPreview([
+        makeItem({ title: 'P002 commercialisation plan' }),
+      ]);
+      assert.equal(result.ok, false);
+      const check = result.checks.find((c) => c.name === 'no-excluded-content');
+      assert.ok(check && !check.ok, 'no-excluded-content check should fail for P002 title');
+    } finally {
+      delete process.env.STARLOOP_EXCLUDE_PATTERN;
+    }
   });
 
   it('fails when title contains commercialisation', () => {
-    const result = validateBatchPreview([
-      makeItem({ title: 'commercialisation strategy' }),
-    ]);
-    assert.equal(result.ok, false);
-    const check = result.checks.find((c) => c.name === 'no-p002');
-    assert.ok(check && !check.ok, 'no-p002 check should fail for commercialisation');
+    process.env.STARLOOP_EXCLUDE_PATTERN = 'commercialisation';
+    try {
+      const result = validateBatchPreview([
+        makeItem({ title: 'commercialisation strategy' }),
+      ]);
+      assert.equal(result.ok, false);
+      const check = result.checks.find((c) => c.name === 'no-excluded-content');
+      assert.ok(check && !check.ok, 'no-excluded-content check should fail for commercialisation');
+    } finally {
+      delete process.env.STARLOOP_EXCLUDE_PATTERN;
+    }
   });
 
   it('fails when markdownContent is missing', () => {

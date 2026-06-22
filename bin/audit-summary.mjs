@@ -64,7 +64,9 @@ export function summariseEntries(entries) {
 const last = Number.parseInt(parseFlag('last', '20'), 10);
 const eventFilter = parseFlag('event', null);
 
-const entries = readAuditLog();
+// Allow the audit log path to be overridden via environment variable (useful in tests).
+const logPath = process.env.RALPH_AUDIT_LOG || auditLog;
+const entries = readAuditLog(logPath);
 const filtered = eventFilter ? entries.filter((e) => e.event === eventFilter) : entries;
 const recent = filtered.slice(-last);
 const summary = summariseEntries(recent);

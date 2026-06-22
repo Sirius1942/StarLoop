@@ -108,15 +108,25 @@ describe('buildTicketDrafts — mixed fixture', () => {
 
 describe('buildTicketDrafts — P002 exclusion', () => {
   it('P002 project is excluded from drafts', () => {
-    const drafts = buildTicketDrafts(p002Report);
-    const projects = drafts.map((d) => d.project);
-    assert.ok(!projects.includes('P002'), `P002 must not appear: ${JSON.stringify(projects)}`);
+    process.env.STARLOOP_EXCLUDE_PATTERN = '^P002$';
+    try {
+      const drafts = buildTicketDrafts(p002Report);
+      const projects = drafts.map((d) => d.project);
+      assert.ok(!projects.includes('P002'), `P002 must not appear: ${JSON.stringify(projects)}`);
+    } finally {
+      delete process.env.STARLOOP_EXCLUDE_PATTERN;
+    }
   });
 
   it('non-P002 good projects still appear as drafts', () => {
-    const drafts = buildTicketDrafts(p002Report);
-    const projects = drafts.map((d) => d.project);
-    assert.ok(projects.includes('alpha'), 'alpha should appear as a draft');
+    process.env.STARLOOP_EXCLUDE_PATTERN = '^P002$';
+    try {
+      const drafts = buildTicketDrafts(p002Report);
+      const projects = drafts.map((d) => d.project);
+      assert.ok(projects.includes('alpha'), 'alpha should appear as a draft');
+    } finally {
+      delete process.env.STARLOOP_EXCLUDE_PATTERN;
+    }
   });
 });
 
@@ -240,7 +250,7 @@ describe('starwheel-planning-ticket-draft CLI', () => {
     const result = spawnSync(
       'node',
       [join(root, 'bin', 'starwheel-planning-ticket-draft.mjs'), `--input=${FIXTURE_P002}`, '--json'],
-      { encoding: 'utf8', cwd: root },
+      { encoding: 'utf8', cwd: root, env: { ...process.env, STARLOOP_EXCLUDE_PATTERN: '^P002$' } },
     );
     assert.equal(result.status, 0, `stderr: ${result.stderr}`);
     const parsed = JSON.parse(result.stdout);

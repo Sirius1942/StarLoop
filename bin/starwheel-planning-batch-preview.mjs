@@ -24,9 +24,9 @@
  *   - Default mode is read-only; no files are created unless --write is given.
  *   - --write only creates files inside this queue's doc/tickets/.
  *   - Duplicate target paths are refused; a created-vs-skipped summary is printed.
- *   - P002 / commercialisation work is excluded.
+ *   - Projects matching STARLOOP_EXCLUDE_PATTERN (env var) are excluded.
  *   - Does not push/deploy/delete data/touch credentials.
- *   - Does not modify /Users/sirius.chen/Projects/方舟号.
+ *   - Does not modify files outside this queue repository.
  *
  * Reuses parseFlagFrom, buildPreviewFrontMatter, buildPreviewContent, SAFETY_TEXT,
  * renderPreviewText from starwheel-planning-ticket-create-preview.mjs and
@@ -51,7 +51,7 @@ import { loadReport } from './starwheel-recommend.mjs';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
 const defaultTicketsDir = join(rootDir, 'doc', 'tickets');
-const DEFAULT_ROOT = '/Users/sirius.chen/Projects';
+const DEFAULT_ROOT = process.env.STARLOOP_PROJECTS_ROOT ?? null;
 
 // ── argument parsing ──────────────────────────────────────────────────────────
 

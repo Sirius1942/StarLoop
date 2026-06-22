@@ -207,7 +207,8 @@ if (!ticketId) {
 }
 
 const auditLog = process.env.RALPH_AUDIT_LOG || defaultAuditLog;
-const { pass, evidenceState, checks } = checkCompletion(ticketId, { auditLog });
+const ticketsDirOverride = process.env.RALPH_TICKETS_DIR || undefined;
+const { pass, evidenceState, checks } = checkCompletion(ticketId, { auditLog, ticketsDir: ticketsDirOverride });
 
 if (jsonFlag) {
   console.log(JSON.stringify({ ticketId, pass, evidenceState, checks, auditLog }));

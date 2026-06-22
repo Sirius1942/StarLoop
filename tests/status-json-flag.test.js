@@ -49,10 +49,15 @@ describe('ralph-loop status --json', () => {
     );
   });
 
-  it('has exactly the four required fields', () => {
+  it('has exactly the five required fields', () => {
     const status = getOutput();
     const keys = Object.keys(status).sort();
-    assert.deepEqual(keys, ['doneCount', 'lastAuditEntry', 'nextTicket', 'openCount']);
+    assert.deepEqual(keys, ['doneCount', 'hasActiveLock', 'lastAuditEntry', 'nextTicket', 'openCount']);
+  });
+
+  it('has hasActiveLock as a boolean', () => {
+    const { hasActiveLock } = getOutput();
+    assert.equal(typeof hasActiveLock, 'boolean', 'hasActiveLock must be a boolean');
   });
 
   it('does not include tickets array or rootDir (minimal output)', () => {

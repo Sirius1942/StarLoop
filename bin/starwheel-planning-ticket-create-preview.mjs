@@ -20,9 +20,9 @@
  * Safety:
  *   - Default mode is read-only; no files are created unless --write is given.
  *   - --write only creates files inside this queue's doc/tickets/; refuses duplicates.
- *   - P002 / commercialisation work is excluded.
+ *   - Projects matching STARLOOP_EXCLUDE_PATTERN (env var) are excluded.
  *   - Does not push/deploy/delete data/touch credentials.
- *   - Does not modify /Users/sirius.chen/Projects/方舟号.
+ *   - Does not modify files outside this queue repository.
  *
  * Reuses nextTicketId, slugify, buildFilename, buildTicketContent from
  * ticket-generator.mjs and buildTicketDrafts / renderTicketDraftText from
@@ -40,7 +40,7 @@ import { loadReport } from './starwheel-recommend.mjs';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
 const defaultTicketsDir = join(rootDir, 'doc', 'tickets');
-const DEFAULT_ROOT = '/Users/sirius.chen/Projects';
+const DEFAULT_ROOT = process.env.STARLOOP_PROJECTS_ROOT ?? null;
 
 // ── argument parsing ──────────────────────────────────────────────────────────
 
@@ -87,7 +87,7 @@ export function parseFlagFrom(args, name, fallback = null) {
  * Safety text appended to every preview to remind readers of the constraints.
  */
 export const SAFETY_TEXT =
-  'Safety: read-only by default; P002/commercialisation excluded; no push/deploy/delete/credentials.';
+  'Safety: read-only by default; excluded projects filtered; no push/deploy/delete/credentials.';
 
 /**
  * Build the front-matter string for a preview ticket.
@@ -135,7 +135,7 @@ export function buildPreviewContent(id, title, priority, draft) {
     "- It is executed via `./bin/ralph-loop.mjs once` using Claude Code (`claude -p <prompt>`).",
     '- `logs/ralph-loop.audit.jsonl` has matching `claude-start` and `claude-finish` entries for this ticket.',
     '- `claude-finish.exitCode` is `0`.',
-    '- `npm test` passes in `ark-autobots-loop`.',
+    '- `npm test` passes in this queue repository.',
   ];
   return lines.join('\n');
 }

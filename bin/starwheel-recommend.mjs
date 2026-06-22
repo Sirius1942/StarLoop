@@ -9,8 +9,8 @@
  *   --input=<file>   Path to a previously-generated scanner JSON report.
  *                    Mutually exclusive with --root.
  *   --root=<path>    Run the scanner live against this directory root.
- *                    Defaults to /Users/sirius.chen/Projects when neither flag
- *                    is provided.
+ *                    Defaults to STARLOOP_PROJECTS_ROOT env var, or current
+ *                    working directory if neither flag nor env var is set.
  *   --json           Emit a JSON array instead of human-readable text.
  *
  * Output per project (ranked):
@@ -19,7 +19,7 @@
  *   - suggested first ticket title (safe software/tooling ticket)
  *
  * Filters:
- *   - Projects named exactly "P002" are excluded from recommendations.
+ *   - Projects matching STARLOOP_EXCLUDE_PATTERN (env var regex) are excluded.
  *   - Only good/caution categories receive ticket suggestions;
  *     avoid-category projects appear in the list but are marked skip.
  *
@@ -32,7 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_ROOT = '/Users/sirius.chen/Projects';
+const DEFAULT_ROOT = process.env.STARLOOP_PROJECTS_ROOT ?? null;
 
 // ── argument parsing ─────────────────────────────────────────────────────────
 
@@ -48,16 +48,25 @@ const inputPath = parseFlag('input');
 const rootArg   = parseFlag('root');
 const jsonMode  = args.includes('--json');
 
-// ── P002 exclusion ────────────────────────────────────────────────────────────
+// ── Exclusion pattern ─────────────────────────────────────────────────────────
 
-/** Projects matching this pattern are excluded from all recommendations. */
-const P002_PATTERN = /^P002$/i;
+/**
+ * Build the current exclusion pattern from the STARLOOP_EXCLUDE_PATTERN env var.
+ * Read at call time so that tests can set the env var after module load.
+ * Example: STARLOOP_EXCLUDE_PATTERN='^(demo|poc|archived-.*)$'
+ * @returns {RegExp|null}
+ */
+function getExcludePattern() {
+  return process.env.STARLOOP_EXCLUDE_PATTERN
+    ? new RegExp(process.env.STARLOOP_EXCLUDE_PATTERN, 'i')
+    : null;
+}
 
 // ── ticket suggestion logic ──────────────────────────────────────────────────
 
 /**
  * Derive a concise, safe first-ticket title for a project record.
- * Avoids P002 and external deployment/business outreach work.
+ * Avoids external deployment/business outreach work.
  *
  * @param {{ project: string, category: string, signals: string[], warnings: string[] }} rec
  * @returns {string}
@@ -126,10 +135,11 @@ export function buildRecommendations(report) {
     throw new Error('Invalid scanner report: missing "projects" array');
   }
 
-  // Filter P002 and sort: good → caution → avoid, then by score desc
+  // Filter excluded projects and sort: good → caution → avoid, then by score desc
   const ORDER = { good: 0, caution: 1, avoid: 2 };
+  const excludePattern = getExcludePattern();
   const filtered = report.projects
-    .filter((p) => !P002_PATTERN.test(p.project))
+    .filter((p) => !excludePattern || !excludePattern.test(p.project))
     .sort((a, b) =>
       (ORDER[a.category] - ORDER[b.category]) || (b.score - a.score),
     );

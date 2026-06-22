@@ -23,14 +23,14 @@ const p002Report  = JSON.parse(readFileSync(FIXTURE_P002,  'utf8'));
 // ── buildSafetyNote ───────────────────────────────────────────────────────────
 
 describe('buildSafetyNote', () => {
-  it('always mentions read-only and P002 exclusion', () => {
+  it('always mentions read-only and excluded projects', () => {
     const note = buildSafetyNote({
       project: 'myproj',
       category: 'good',
       suggestedTicket: 'Audit code quality in myproj',
     });
     assert.ok(/read.only/i.test(note),   `expected read-only in "${note}"`);
-    assert.ok(/P002/i.test(note),        `expected P002 mention in "${note}"`);
+    assert.ok(/excluded/i.test(note),    `expected excluded mention in "${note}"`);
   });
 
   it('adds a caution warning for caution-category projects', () => {
@@ -145,15 +145,25 @@ describe('buildCandidates — mixed fixture', () => {
 
 describe('buildCandidates — P002 exclusion', () => {
   it('P002 project is excluded from candidates', () => {
-    const candidates = buildCandidates(p002Report);
-    const names = candidates.map((c) => c.project);
-    assert.ok(!names.includes('P002'), `P002 must not appear in candidates: ${JSON.stringify(names)}`);
+    process.env.STARLOOP_EXCLUDE_PATTERN = '^P002$';
+    try {
+      const candidates = buildCandidates(p002Report);
+      const names = candidates.map((c) => c.project);
+      assert.ok(!names.includes('P002'), `P002 must not appear in candidates: ${JSON.stringify(names)}`);
+    } finally {
+      delete process.env.STARLOOP_EXCLUDE_PATTERN;
+    }
   });
 
   it('non-P002 good projects still appear as candidates', () => {
-    const candidates = buildCandidates(p002Report);
-    const names = candidates.map((c) => c.project);
-    assert.ok(names.includes('alpha'), 'alpha should be a candidate');
+    process.env.STARLOOP_EXCLUDE_PATTERN = '^P002$';
+    try {
+      const candidates = buildCandidates(p002Report);
+      const names = candidates.map((c) => c.project);
+      assert.ok(names.includes('alpha'), 'alpha should be a candidate');
+    } finally {
+      delete process.env.STARLOOP_EXCLUDE_PATTERN;
+    }
   });
 });
 
@@ -194,7 +204,7 @@ describe('starwheel-planning-candidate CLI', () => {
     const result = spawnSync(
       'node',
       [join(root, 'bin', 'starwheel-planning-candidate.mjs'), `--input=${FIXTURE_P002}`, '--json'],
-      { encoding: 'utf8', cwd: root },
+      { encoding: 'utf8', cwd: root, env: { ...process.env, STARLOOP_EXCLUDE_PATTERN: '^P002$' } },
     );
     assert.equal(result.status, 0, `stderr: ${result.stderr}`);
     const parsed = JSON.parse(result.stdout);

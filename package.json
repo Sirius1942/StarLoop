@@ -1,6 +1,7 @@
 {
-  "name": "ark-autobots-loop",
-  "version": "0.1.0",
+  "name": "starloop",
+  "version": "0.2.0",
+  "description": "AI-driven task queue execution engine with dual-wheel (thinking + execution) architecture",
   "private": true,
   "type": "module",
   "bin": {

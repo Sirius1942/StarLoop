@@ -18,22 +18,9 @@
 
 import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const DEFAULT_LINE_LIMIT = 200;
-const DEFAULT_DIR = '/Users/sirius.chen/Projects/方舟号';
-
-// ── argument parsing ────────────────────────────────────────────────────────
-
-const args = process.argv.slice(2);
-
-function parseFlag(name, fallback) {
-  const prefix = `--${name}=`;
-  const hit = args.find((a) => a.startsWith(prefix));
-  return hit ? hit.slice(prefix.length) : fallback;
-}
-
-const targetDir = resolve(parseFlag('dir', DEFAULT_DIR));
-const lineLimit = Number.parseInt(parseFlag('line-limit', String(DEFAULT_LINE_LIMIT)), 10);
 
 // ── core checker (exported for tests) ──────────────────────────────────────
 
@@ -129,39 +116,50 @@ export function checkDirectory(dir, limit = DEFAULT_LINE_LIMIT) {
 
 // ── CLI entry point ─────────────────────────────────────────────────────────
 
-const { results, duplicates, error } = checkDirectory(targetDir, lineLimit);
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+if (isMain) {
+  const cliArgs  = process.argv.slice(2);
+  const flagDir  = cliArgs.find((a) => a.startsWith('--dir='));
+  const flagLim  = cliArgs.find((a) => a.startsWith('--line-limit='));
+  const targetDir = resolve(flagDir ? flagDir.slice('--dir='.length) : process.cwd());
+  const lineLimit = flagLim
+    ? Number.parseInt(flagLim.slice('--line-limit='.length), 10)
+    : DEFAULT_LINE_LIMIT;
 
-if (error) {
-  console.error(`[md-quality] ERROR: ${error}`);
-  process.exit(1);
-}
+  const { results, duplicates, error } = checkDirectory(targetDir, lineLimit);
 
-let totalIssues = 0;
-
-for (const { file, issues } of results) {
-  if (issues.length > 0) {
-    console.log(`FAIL  ${file}`);
-    for (const issue of issues) {
-      console.log(`      - ${issue}`);
-    }
-    totalIssues += issues.length;
-  } else {
-    console.log(`PASS  ${file}`);
+  if (error) {
+    console.error(`[md-quality] ERROR: ${error}`);
+    process.exit(1);
   }
-}
 
-for (const dup of duplicates) {
-  console.log(`FAIL  [cross-file] ${dup}`);
-  totalIssues++;
-}
+  let totalIssues = 0;
 
-const fileCount = results.length;
-console.log(`\nScanned ${fileCount} file(s), ${totalIssues} issue(s) found.`);
+  for (const { file, issues } of results) {
+    if (issues.length > 0) {
+      console.log(`FAIL  ${file}`);
+      for (const issue of issues) {
+        console.log(`      - ${issue}`);
+      }
+      totalIssues += issues.length;
+    } else {
+      console.log(`PASS  ${file}`);
+    }
+  }
 
-if (totalIssues === 0) {
-  console.log('Result: PASS');
-  process.exit(0);
-} else {
-  console.log('Result: FAIL');
-  process.exit(1);
+  for (const dup of duplicates) {
+    console.log(`FAIL  [cross-file] ${dup}`);
+    totalIssues++;
+  }
+
+  const fileCount = results.length;
+  console.log(`\nScanned ${fileCount} file(s), ${totalIssues} issue(s) found.`);
+
+  if (totalIssues === 0) {
+    console.log('Result: PASS');
+    process.exit(0);
+  } else {
+    console.log('Result: FAIL');
+    process.exit(1);
+  }
 }

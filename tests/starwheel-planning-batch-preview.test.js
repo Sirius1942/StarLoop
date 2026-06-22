@@ -330,7 +330,7 @@ describe('starwheel-planning-batch-preview CLI', () => {
     const parsed = JSON.parse(result.stdout);
     for (const entry of parsed) {
       assert.ok(typeof entry.safetyText === 'string' && entry.safetyText.length > 0, 'safetyText should be a non-empty string');
-      assert.ok(/P002|read-only/i.test(entry.safetyText), 'safetyText must mention P002 or read-only');
+      assert.ok(/excluded|read-only/i.test(entry.safetyText), 'safetyText must mention excluded or read-only');
     }
   });
 

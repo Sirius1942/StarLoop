@@ -24,22 +24,7 @@ import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve, basename, dirname } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-
-const DEFAULT_ROOT = '/Users/sirius.chen/Projects';
-
-// ── argument parsing ────────────────────────────────────────────────────────
-
-const args = process.argv.slice(2);
-
-function parseFlag(name, fallback) {
-  const prefix = `--${name}=`;
-  const hit = args.find((a) => a.startsWith(prefix));
-  return hit ? hit.slice(prefix.length) : fallback;
-}
-
-const cliRoot    = resolve(parseFlag('root', DEFAULT_ROOT));
-const jsonMode   = args.includes('--json');
-const outputPath = parseFlag('output', null);
+import { fileURLToPath } from 'node:url';
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -222,73 +207,84 @@ export function scanRoot(root) {
 
 // ── CLI entry point ──────────────────────────────────────────────────────────
 
-if (!existsSync(cliRoot)) {
-  console.error(`[starwheel-scanner] ERROR: root not found: ${cliRoot}`);
-  process.exit(1);
-}
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+if (isMain) {
+  const cliArgs  = process.argv.slice(2);
+  function parseFlag(name, fallback) {
+    const prefix = `--${name}=`;
+    const hit = cliArgs.find((a) => a.startsWith(prefix));
+    return hit ? hit.slice(prefix.length) : fallback;
+  }
+  const cliRoot    = resolve(parseFlag('root', process.cwd()));
+  const jsonMode   = cliArgs.includes('--json');
+  const outputPath = parseFlag('output', null);
 
-const results = scanRoot(cliRoot);
+  if (!existsSync(cliRoot)) {
+    console.error(`[starwheel-scanner] ERROR: root not found: ${cliRoot}`);
+    process.exit(1);
+  }
 
-// ── JSON / file export ────────────────────────────────────────────────────────
+  const results = scanRoot(cliRoot);
 
-if (jsonMode || outputPath) {
-  const cats = { good: 0, caution: 0, avoid: 0 };
-  for (const r of results) cats[r.category] += 1;
+  // ── JSON / file export ──────────────────────────────────────────────────────
 
-  const report = JSON.stringify(
-    {
-      scannedAt: new Date().toISOString(),
-      root: cliRoot,
-      summary: { total: results.length, good: cats.good, caution: cats.caution, avoid: cats.avoid },
-      groups: {
-        good:    results.filter((r) => r.category === 'good'),
-        caution: results.filter((r) => r.category === 'caution'),
-        avoid:   results.filter((r) => r.category === 'avoid'),
+  if (jsonMode || outputPath) {
+    const cats = { good: 0, caution: 0, avoid: 0 };
+    for (const r of results) cats[r.category] += 1;
+
+    const report = JSON.stringify(
+      {
+        scannedAt: new Date().toISOString(),
+        root: cliRoot,
+        summary: { total: results.length, good: cats.good, caution: cats.caution, avoid: cats.avoid },
+        groups: {
+          good:    results.filter((r) => r.category === 'good'),
+          caution: results.filter((r) => r.category === 'caution'),
+          avoid:   results.filter((r) => r.category === 'avoid'),
+        },
+        projects: results,
       },
-      projects: results,
-    },
-    null,
-    2,
-  );
+      null,
+      2,
+    );
 
-  if (outputPath) {
-    const absOut = resolve(outputPath);
-    mkdirSync(dirname(absOut), { recursive: true });
-    writeFileSync(absOut, report, 'utf8');
-    if (jsonMode) {
-      // also print to stdout when both flags are given
-      console.log(report);
-    } else {
-      console.log(`[starwheel-scanner] report written to ${absOut}`);
+    if (outputPath) {
+      const absOut = resolve(outputPath);
+      mkdirSync(dirname(absOut), { recursive: true });
+      writeFileSync(absOut, report, 'utf8');
+      if (jsonMode) {
+        console.log(report);
+      } else {
+        console.log(`[starwheel-scanner] report written to ${absOut}`);
+      }
+      process.exit(0);
     }
+
+    console.log(report);
     process.exit(0);
   }
 
-  // --json only (no --output)
-  console.log(report);
+  // ── text report ─────────────────────────────────────────────────────────────
+  const counts = { good: 0, caution: 0, avoid: 0 };
+  for (const r of results) counts[r.category] += 1;
+
+  console.log(`[starwheel-scanner] ${new Date().toISOString()}`);
+  console.log(`  root    : ${cliRoot}`);
+  console.log(`  projects: ${results.length}  good=${counts.good}  caution=${counts.caution}  avoid=${counts.avoid}`);
+  console.log('');
+
+  for (const cat of ['good', 'caution', 'avoid']) {
+    const group = results.filter((r) => r.category === cat);
+    if (group.length === 0) continue;
+    const label = cat === 'good' ? '✅ GOOD CANDIDATES' : cat === 'caution' ? '⚠️  CAUTION' : '🚫 AVOID FOR NOW';
+    console.log(`── ${label} ──`);
+    for (const r of group) {
+      console.log(`  ${r.project}  (score ${r.score}, ${r.fileCount} files)`);
+      for (const s of r.signals)  console.log(`    + ${s}`);
+      for (const w of r.warnings) console.log(`    ! ${w}`);
+    }
+    console.log('');
+  }
+
   process.exit(0);
 }
-
-// ── text report ───────────────────────────────────────────────────────────────
-const counts = { good: 0, caution: 0, avoid: 0 };
-for (const r of results) counts[r.category] += 1;
-
-console.log(`[starwheel-scanner] ${new Date().toISOString()}`);
-console.log(`  root    : ${cliRoot}`);
-console.log(`  projects: ${results.length}  good=${counts.good}  caution=${counts.caution}  avoid=${counts.avoid}`);
-console.log('');
-
-for (const cat of ['good', 'caution', 'avoid']) {
-  const group = results.filter((r) => r.category === cat);
-  if (group.length === 0) continue;
-  const label = cat === 'good' ? '✅ GOOD CANDIDATES' : cat === 'caution' ? '⚠️  CAUTION' : '🚫 AVOID FOR NOW';
-  console.log(`── ${label} ──`);
-  for (const r of group) {
-    console.log(`  ${r.project}  (score ${r.score}, ${r.fileCount} files)`);
-    for (const s of r.signals)  console.log(`    + ${s}`);
-    for (const w of r.warnings) console.log(`    ! ${w}`);
-  }
-  console.log('');
-}
-
-process.exit(0);

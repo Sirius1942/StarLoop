@@ -20,7 +20,7 @@
  * Safety:
  *   - Default/preview mode is read-only: never creates, modifies, deletes,
  *     pushes, deploys, or touches credentials.
- *   - Does not modify /Users/sirius.chen/Projects/方舟号.
+ *   - Does not modify files outside this queue repository.
  */
 
 import { readFileSync } from 'node:fs';
@@ -33,7 +33,22 @@ const TICKETS_DIR = resolve(QUEUE_ROOT, 'doc', 'tickets');
 
 // ── validation logic (exported for tests) ────────────────────────────────────
 
-const P002_RE = /\bP002\b|commerciali[sz]ation/i;
+/**
+ * Pattern for content that should not appear in ticket titles or paths.
+ * Detects deployment/credential keywords and any STARLOOP_EXCLUDE_PATTERN match.
+ */
+const UNSAFE_RE = /\bdeploy\b|credential|password|secret/i;
+
+/**
+ * Read the exclusion pattern at call time so tests can set the env var after
+ * module load.
+ * @returns {RegExp|null}
+ */
+function getExcludeRe() {
+  return process.env.STARLOOP_EXCLUDE_PATTERN
+    ? new RegExp(process.env.STARLOOP_EXCLUDE_PATTERN, 'i')
+    : null;
+}
 
 /**
  * @typedef {Object} CheckResult
@@ -124,16 +139,18 @@ export function validateBatchPreview(payload) {
     detail: dupPaths.length === 0 ? '' : `duplicate targetPath(s): ${[...new Set(dupPaths)].join(', ')}`,
   });
 
-  // Check: no P002/commercialisation wording in titles or paths
-  const p002Hits = items.filter((it) =>
-    P002_RE.test(it.title ?? '') || P002_RE.test(it.targetPath ?? ''),
-  ).map((it) => it.title ?? it.targetPath);
+  // Check: no unsafe or excluded wording in titles or paths
+  const excludeRe = getExcludeRe();
+  const unsafeHits = items.filter((it) => {
+    const text = `${it.title ?? ''} ${it.targetPath ?? ''}`;
+    return UNSAFE_RE.test(text) || (excludeRe && excludeRe.test(text));
+  }).map((it) => it.title ?? it.targetPath);
   checks.push({
-    name: 'no-p002',
-    ok: p002Hits.length === 0,
-    detail: p002Hits.length === 0
+    name: 'no-excluded-content',
+    ok: unsafeHits.length === 0,
+    detail: unsafeHits.length === 0
       ? ''
-      : `P002/commercialisation found in: ${p002Hits.join(', ')}`,
+      : `Excluded/unsafe content found in: ${unsafeHits.join(', ')}`,
   });
 
   // Check: every item has Markdown content

@@ -10,6 +10,20 @@ const ticketsDir = join(rootDir, 'doc', 'tickets');
 const logsDir = join(rootDir, 'logs');
 const auditLog = join(logsDir, 'ralph-loop.audit.jsonl');
 
+// ── Load user config (optional) ───────────────────────────────────────────────
+// Users can copy starloop.config.example.mjs → starloop.config.mjs to set
+// extraAllowedPaths, extraSafetyRules, etc. The file is gitignored.
+let userConfig = {};
+try {
+  const cfgPath = join(rootDir, 'starloop.config.mjs');
+  if (existsSync(cfgPath)) {
+    const mod = await import(cfgPath);
+    userConfig = mod.default ?? {};
+  }
+} catch {
+  // config file is optional; ignore load errors
+}
+
 const command = process.argv[2] ?? 'help';
 const args = process.argv.slice(3);
 
@@ -98,7 +112,25 @@ function nextTicket(assignee = null) {
 }
 
 function buildPrompt(ticket) {
-  const ticketLine = ticket ? `Prioritize this ticket: ${ticket.relPath}` : 'No open ticket was preselected; inspect doc/tickets and stop if none are open.';
+  const ticketLine = ticket
+    ? `Prioritize this ticket: ${ticket.relPath}`
+    : 'No open ticket was preselected; inspect doc/tickets and stop if none are open.';
+
+  // Extra paths from config file or STARLOOP_EXTRA_PATHS env var (colon-separated).
+  const envPaths = (process.env.STARLOOP_EXTRA_PATHS ?? '').split(':').filter(Boolean);
+  const cfgPaths = Array.isArray(userConfig.extraAllowedPaths) ? userConfig.extraAllowedPaths : [];
+  const extraPaths = [...new Set([...cfgPaths, ...envPaths])];
+
+  const extraPathsClause = extraPaths.length > 0
+    ? ` The following additional paths are allowed: ${extraPaths.join(', ')}.`
+    : '';
+
+  // Extra safety rules from config file.
+  const cfgRules = Array.isArray(userConfig.extraSafetyRules) ? userConfig.extraSafetyRules : [];
+  const extraRulesText = cfgRules.length > 0
+    ? '\n' + cfgRules.map((r) => `- ${r}`).join('\n')
+    : '';
+
   return `You are one engineer in a relay team. Do exactly one small reversible change, then stop.
 
 Goal:
@@ -106,20 +138,18 @@ Goal:
 - ${ticketLine}
 - Implement exactly one open ticket end-to-end.
 - This ticket must be executed by Claude Code through this claude -p <prompt> run; manual completion is not valid.
-- The default target is this queue repository. For Starwheel board/control-plane tickets, the allowed local workspace targets are /Users/sirius.chen/.openclaw/workspace/bumblebee-workspace/STARWHEEL_BOARD.md, /Users/sirius.chen/.openclaw/workspace/bumblebee-workspace/scripts/refresh-starwheel-board.mjs, and /Users/sirius.chen/.openclaw/workspace/bumblebee-workspace/tests.
-- Only touch /Users/sirius.chen/Projects/方舟号 when the selected ticket explicitly requires Ark project changes.
-- If touching /Users/sirius.chen/Projects/方舟号, confirm the target repository branch is 汽车人 before editing.
+- The default target is this queue repository.${extraPathsClause}
 - Preserve existing uncommitted work unless the selected ticket explicitly scopes the exact file.
-- Run targeted validation, including npm test in this queue repository, board refresh checks for Starwheel board tickets, and git diff --check for touched Ark files when applicable.
+- Run targeted validation, including npm test in this queue repository.
 - If validation passes, update only that ticket status to done and mention the audit log evidence in your summary.
 - Do not start a second ticket.
-- Summarize changed files, Ark branch/status, and verification.
+- Summarize changed files and verification results.
 
 Safety:
 - Do not push to remotes.
-- Do not send network requests except local git status/fetch is not required.
-- Do not modify files outside this queue repository, /Users/sirius.chen/.openclaw/workspace/bumblebee-workspace/STARWHEEL_BOARD.md, /Users/sirius.chen/.openclaw/workspace/bumblebee-workspace/scripts/refresh-starwheel-board.mjs, /Users/sirius.chen/.openclaw/workspace/bumblebee-workspace/tests, and /Users/sirius.chen/Projects/方舟号.
-- Keep changes small and easy to review.`;
+- Do not send network requests.
+- Do not modify files outside this queue repository${extraPaths.length > 0 ? ' and the configured extra paths' : ''}.
+- Keep changes small and easy to review.${extraRulesText}`;
 }
 
 function appendAudit(event) {
@@ -224,10 +254,15 @@ function printStatus(assignee = null, { compact = false, json = false } = {}) {
   };
 
   if (json) {
+    // hasActiveLock: true when any open ticket holds a fresh (non-stale) lock
+    const hasActiveLock = tickets.some(
+      (t) => t.status === 'open' && t.lockOwner && !t.lockStale,
+    );
     console.log(JSON.stringify({
       openCount: counts.open,
       doneCount: counts.done,
       nextTicket: open[0]?.relPath ?? null,
+      hasActiveLock,
       lastAuditEntry: readLastAuditEntry(),
     }));
     return;
@@ -277,7 +312,8 @@ Options:
   --sleep=<seconds>    Delay between loop runs, default 5
   --summary            Output compact single-line JSON for status (no tickets array)
   --compact            Alias for --summary
-  --json               Output minimal JSON for status: {openCount,doneCount,nextTicket,lastAuditEntry}
+  --json               Output minimal JSON; for status: {openCount,doneCount,nextTicket,hasActiveLock,lastAuditEntry}
+                       for next-ticket: {found,path,id,priority,title,hasActiveLock}
 
 Environment variables:
   RALPH_ASSIGNEE       Equivalent to --assignee=<id>
@@ -298,7 +334,26 @@ if (command === 'status') {
   printStatus(assignee, { compact: hasFlag('summary') || hasFlag('compact'), json: hasFlag('json') });
 } else if (command === 'next-ticket') {
   const ticket = nextTicket(assignee);
-  if (ticket) console.log(ticket.relPath);
+  if (hasFlag('json')) {
+    if (ticket) {
+      // Read title from first non-empty non-front-matter line
+      const text = readFileSync(ticket.path, 'utf8');
+      const titleMatch = text.replace(/^---[\s\S]*?---\n/, '').match(/^#\s+(.+)/m);
+      const title = titleMatch ? titleMatch[1].trim() : null;
+      console.log(JSON.stringify({
+        found: true,
+        path: ticket.relPath,
+        id: ticket.id,
+        priority: ticket.priority,
+        title,
+        hasActiveLock: !!(ticket.lockOwner && !ticket.lockStale),
+      }));
+    } else {
+      console.log(JSON.stringify({ found: false, path: null, id: null, priority: null, title: null, hasActiveLock: false }));
+    }
+  } else if (ticket) {
+    console.log(ticket.relPath);
+  }
 } else if (command === 'once') {
   process.exit(runClaude({ dryRun: hasFlag('dry-run') || process.env.RALPH_DRY_RUN === '1', assignee }));
 } else if (command === 'loop') {

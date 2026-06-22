@@ -18,29 +18,18 @@
  */
 
 import { readdirSync, statSync, existsSync } from 'node:fs';
-import { join, extname, resolve, relative } from 'node:path';
+import { join, extname, resolve, relative, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const DEFAULT_DIR = '/Users/sirius.chen/Projects/方舟号';
 const DEFAULT_MAX_DEPTH = 10;
 
-// ── argument parsing ────────────────────────────────────────────────────────
+// ── argument parsing helper (shared by CLI and tests via runCLI) ────────────
 
-const args = process.argv.slice(2);
-
-function parseFlag(name, fallback) {
+function parseFlag(args, name, fallback) {
   const prefix = `--${name}=`;
   const hit = args.find((a) => a.startsWith(prefix));
   return hit ? hit.slice(prefix.length) : fallback;
 }
-
-const targetDir  = resolve(parseFlag('dir', DEFAULT_DIR));
-const extFilter  = parseFlag('ext', '');          // comma-separated, e.g. ".md,.js"
-const maxDepth   = Number.parseInt(parseFlag('max-depth', String(DEFAULT_MAX_DEPTH)), 10);
-const jsonMode   = args.includes('--json');
-
-const allowedExts = extFilter
-  ? new Set(extFilter.split(',').map((e) => e.trim().toLowerCase()))
-  : null;
 
 // ── category mapping ────────────────────────────────────────────────────────
 
@@ -135,34 +124,45 @@ export function summarise(records) {
 
 // ── CLI entry point ─────────────────────────────────────────────────────────
 
-if (!existsSync(targetDir)) {
-  console.error(`[file-indexer] ERROR: directory not found: ${targetDir}`);
-  process.exit(1);
-}
+// Guard: only run CLI logic when invoked directly, not when imported by tests.
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+if (isMain) {
+  const cliArgs   = process.argv.slice(2);
+  const targetDir = resolve(parseFlag(cliArgs, 'dir', process.cwd()));
+  const extFilter = parseFlag(cliArgs, 'ext', '');
+  const maxDepth  = Number.parseInt(parseFlag(cliArgs, 'max-depth', String(DEFAULT_MAX_DEPTH)), 10);
+  const jsonMode  = cliArgs.includes('--json');
+  const allowedExts = extFilter
+    ? new Set(extFilter.split(',').map((e) => e.trim().toLowerCase()))
+    : null;
 
-const records = indexDirectory(targetDir, { allowedExts, maxDepth });
+  if (!existsSync(targetDir)) {
+    console.error(`[file-indexer] ERROR: directory not found: ${targetDir}`);
+    process.exit(1);
+  }
 
-if (jsonMode) {
-  // JSON mode: emit records relative to targetDir for readability
-  const out = records.map((r) => ({ ...r, path: relative(targetDir, r.path) }));
-  console.log(JSON.stringify(out, null, 2));
+  const records = indexDirectory(targetDir, { allowedExts, maxDepth });
+
+  if (jsonMode) {
+    const out = records.map((r) => ({ ...r, path: relative(targetDir, r.path) }));
+    console.log(JSON.stringify(out, null, 2));
+    process.exit(0);
+  }
+
+  const { totalFiles, totalBytes, byCategory } = summarise(records);
+  const kb = (totalBytes / 1024).toFixed(1);
+  const ts = new Date().toISOString();
+
+  console.log(`[file-indexer] ${ts}`);
+  console.log(`  root       : ${targetDir}`);
+  console.log(`  total files: ${totalFiles}`);
+  console.log(`  total size : ${kb} KB`);
+  console.log(`  by category:`);
+  for (const [cat, count] of Object.entries(byCategory).sort()) {
+    console.log(`    ${cat.padEnd(8)}: ${count}`);
+  }
+  if (totalFiles === 0) {
+    console.log('  (no files matched)');
+  }
   process.exit(0);
 }
-
-// Cron-friendly summary
-const { totalFiles, totalBytes, byCategory } = summarise(records);
-const kb = (totalBytes / 1024).toFixed(1);
-const ts = new Date().toISOString();
-
-console.log(`[file-indexer] ${ts}`);
-console.log(`  root       : ${targetDir}`);
-console.log(`  total files: ${totalFiles}`);
-console.log(`  total size : ${kb} KB`);
-console.log(`  by category:`);
-for (const [cat, count] of Object.entries(byCategory).sort()) {
-  console.log(`    ${cat.padEnd(8)}: ${count}`);
-}
-if (totalFiles === 0) {
-  console.log('  (no files matched)');
-}
-process.exit(0);

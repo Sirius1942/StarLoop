@@ -18,26 +18,12 @@
 
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { indexDirectory, summarise } from './file-indexer.mjs';
 import { checkDirectory }           from './md-quality.mjs';
 
-const DEFAULT_DIR    = '/Users/sirius.chen/Projects/方舟号';
 const DEFAULT_RECENT = 5;
-
-// ── argument parsing ────────────────────────────────────────────────────────
-
-const args = process.argv.slice(2);
-
-function parseFlag(name, fallback) {
-  const prefix = `--${name}=`;
-  const hit = args.find((a) => a.startsWith(prefix));
-  return hit ? hit.slice(prefix.length) : fallback;
-}
-
-const targetDir  = resolve(parseFlag('dir', DEFAULT_DIR));
-const recentN    = Number.parseInt(parseFlag('recent', String(DEFAULT_RECENT)), 10);
-const jsonMode   = args.includes('--json');
 
 // ── core reporter (exported for tests) ──────────────────────────────────────
 
@@ -84,39 +70,51 @@ export function buildStatusReport(dir, { recentN: n = DEFAULT_RECENT } = {}) {
 
 // ── CLI entry point ──────────────────────────────────────────────────────────
 
-if (!existsSync(targetDir)) {
-  console.error(`[project-status] ERROR: directory not found: ${targetDir}`);
-  process.exit(1);
-}
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+if (isMain) {
+  const cliArgs  = process.argv.slice(2);
+  function parseFlag(name, fallback) {
+    const prefix = `--${name}=`;
+    const hit = cliArgs.find((a) => a.startsWith(prefix));
+    return hit ? hit.slice(prefix.length) : fallback;
+  }
+  const targetDir = resolve(parseFlag('dir', process.cwd()));
+  const recentN   = Number.parseInt(parseFlag('recent', String(DEFAULT_RECENT)), 10);
+  const jsonMode  = cliArgs.includes('--json');
 
-const report = buildStatusReport(targetDir, { recentN });
+  if (!existsSync(targetDir)) {
+    console.error(`[project-status] ERROR: directory not found: ${targetDir}`);
+    process.exit(1);
+  }
 
-if (jsonMode) {
-  console.log(JSON.stringify(report, null, 2));
+  const report = buildStatusReport(targetDir, { recentN });
+
+  if (jsonMode) {
+    console.log(JSON.stringify(report, null, 2));
+    process.exit(0);
+  }
+
+  const kb = (report.totalBytes / 1024).toFixed(1);
+  console.log(`[project-status] ${report.generatedAt}`);
+  console.log(`  dir        : ${report.dir}`);
+  console.log(`  total files: ${report.totalFiles}`);
+  console.log(`  total size : ${kb} KB`);
+  console.log(`  by category:`);
+  for (const [cat, count] of Object.entries(report.byCategory).sort()) {
+    console.log(`    ${cat.padEnd(8)}: ${count}`);
+  }
+  if (report.totalFiles === 0) {
+    console.log('  (no files found)');
+  }
+  console.log(`  recent (top ${recentN}):`);
+  if (report.recentFiles.length === 0) {
+    console.log('    (none)');
+  } else {
+    for (const f of report.recentFiles) {
+      console.log(`    ${f.mtime}  ${f.path}`);
+    }
+  }
+  const mdStatus = report.mdQuality.pass ? 'PASS' : `FAIL (${report.mdQuality.issueCount} issue(s))`;
+  console.log(`  md-quality : ${mdStatus} (${report.mdQuality.fileCount} .md file(s))`);
   process.exit(0);
 }
-
-// Cron-friendly text output
-const kb = (report.totalBytes / 1024).toFixed(1);
-console.log(`[project-status] ${report.generatedAt}`);
-console.log(`  dir        : ${report.dir}`);
-console.log(`  total files: ${report.totalFiles}`);
-console.log(`  total size : ${kb} KB`);
-console.log(`  by category:`);
-for (const [cat, count] of Object.entries(report.byCategory).sort()) {
-  console.log(`    ${cat.padEnd(8)}: ${count}`);
-}
-if (report.totalFiles === 0) {
-  console.log('  (no files found)');
-}
-console.log(`  recent (top ${recentN}):`);
-if (report.recentFiles.length === 0) {
-  console.log('    (none)');
-} else {
-  for (const f of report.recentFiles) {
-    console.log(`    ${f.mtime}  ${f.path}`);
-  }
-}
-const mdStatus = report.mdQuality.pass ? 'PASS' : `FAIL (${report.mdQuality.issueCount} issue(s))`;
-console.log(`  md-quality : ${mdStatus} (${report.mdQuality.fileCount} .md file(s))`);
-process.exit(0);

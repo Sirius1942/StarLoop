@@ -5,3 +5,5 @@ logs/
 *.log
 .env
 .env.*
+# User-specific config (copy from starloop.config.example.mjs)
+starloop.config.mjs

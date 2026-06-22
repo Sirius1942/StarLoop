@@ -40,7 +40,7 @@ The two wheels share state through the ticket queue (`doc/tickets/`) and the aud
 
 ### Explicitly Prohibited
 
-- Editing files in the target project (`/Users/sirius.chen/Projects/方舟号` or any other work repo)
+- Editing files in the target project (`/path/to/your/project` or any other work repo)
 - Running `ralph-loop.mjs once` / `ralph-loop.mjs loop`
 - Pushing to remotes or sending network requests
 - Modifying audit logs or ticket statuses (only the execution wheel does that)
@@ -119,7 +119,7 @@ A ticket is complete only when:
 | No open tickets remain | **Thinking-only** — scan, plan, generate new tickets |
 | Open tickets exist, last exec passed | **Execution-only** — run `ralph-loop.mjs once` |
 | Open tickets exist but are stale / poorly scoped | **Think first, then exec** — refine tickets before executing |
-| New project added to `/Users/sirius.chen/Projects` | **Thinking-only** — scan and draft initial tickets |
+| New project added to `/path/to/your/projects` | **Thinking-only** — scan and draft initial tickets |
 | Audit log shows consecutive exec failures | **Thinking-only** — diagnose, update or close failing ticket |
 | Batch catch-up after a pause | **Both** — run thinking first, then `ralph-loop.mjs loop` |
 
@@ -178,7 +178,7 @@ A ticket is complete only when:
          │                                 │
          │ (thinking: read-only)           │ (exec: writes target files)
          ▼                                 ▼
-  /Users/sirius.chen/Projects/方舟号  (target work repo)
+  /path/to/your/project  (target work repo)
 ```
 
 ---
@@ -251,7 +251,7 @@ node bin/starwheel-planning-candidate.mjs --input=artifacts/scanner-report.json
 node bin/starwheel-planning-candidate.mjs --json
 
 # Full example: live scan of a custom root in JSON mode
-node bin/starwheel-planning-candidate.mjs --root=/Users/sirius.chen/Projects --json
+node bin/starwheel-planning-candidate.mjs --root=/path/to/your/projects --json
 ```
 
 ### What it skips

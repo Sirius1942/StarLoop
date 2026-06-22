@@ -18,7 +18,11 @@ const root = join(__dirname, '..');
 const workspaceDir = join(root, '..');
 const refreshScript = join(workspaceDir, 'scripts', 'refresh-starwheel-board.mjs');
 
-describe('tryCompactStatus', () => {
+const SKIP_REASON = !existsSync(refreshScript)
+  ? `refresh-starwheel-board.mjs not found at ${refreshScript}`
+  : false;
+
+describe('tryCompactStatus', { skip: SKIP_REASON }, () => {
   it('returns a stats object for ark-autobots-loop (queue has ralph-loop.mjs)', async () => {
     const { tryCompactStatus } = await import(refreshScript);
     const stats = tryCompactStatus('ark-autobots-loop', workspaceDir);
@@ -53,7 +57,7 @@ describe('tryCompactStatus', () => {
   });
 });
 
-describe('board refresh with compact status integration', () => {
+describe('board refresh with compact status integration', { skip: SKIP_REASON }, () => {
   it('--dry-run exits 0 with tryCompactStatus in place', () => {
     const result = spawnSync('node', [refreshScript, '--dry-run'], {
       encoding: 'utf8',

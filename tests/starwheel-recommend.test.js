@@ -186,16 +186,26 @@ describe('buildRecommendations — mixed fixture', () => {
 
 describe('buildRecommendations — P002 exclusion fixture', () => {
   it('P002 project is excluded from recommendations', () => {
-    const recs = buildRecommendations(p002Report);
-    const names = recs.map((r) => r.project);
-    assert.ok(!names.includes('P002'), `P002 must not appear in recommendations: ${JSON.stringify(names)}`);
+    process.env.STARLOOP_EXCLUDE_PATTERN = '^P002$';
+    try {
+      const recs = buildRecommendations(p002Report);
+      const names = recs.map((r) => r.project);
+      assert.ok(!names.includes('P002'), `P002 must not appear in recommendations: ${JSON.stringify(names)}`);
+    } finally {
+      delete process.env.STARLOOP_EXCLUDE_PATTERN;
+    }
   });
 
   it('non-P002 projects still appear', () => {
-    const recs = buildRecommendations(p002Report);
-    const names = recs.map((r) => r.project);
-    assert.ok(names.includes('alpha'), 'alpha should be present');
-    assert.ok(names.includes('beta'),  'beta should be present');
+    process.env.STARLOOP_EXCLUDE_PATTERN = '^P002$';
+    try {
+      const recs = buildRecommendations(p002Report);
+      const names = recs.map((r) => r.project);
+      assert.ok(names.includes('alpha'), 'alpha should be present');
+      assert.ok(names.includes('beta'),  'beta should be present');
+    } finally {
+      delete process.env.STARLOOP_EXCLUDE_PATTERN;
+    }
   });
 });
 
@@ -245,7 +255,7 @@ describe('starwheel-recommend CLI', () => {
     const result = spawnSync(
       'node',
       [join(root, 'bin', 'starwheel-recommend.mjs'), `--input=${FIXTURE_P002}`, '--json'],
-      { encoding: 'utf8', cwd: root },
+      { encoding: 'utf8', cwd: root, env: { ...process.env, STARLOOP_EXCLUDE_PATTERN: '^P002$' } },
     );
     assert.equal(result.status, 0, `stderr: ${result.stderr}`);
     const parsed = JSON.parse(result.stdout);
@@ -256,7 +266,7 @@ describe('starwheel-recommend CLI', () => {
     const result = spawnSync(
       'node',
       [join(root, 'bin', 'starwheel-recommend.mjs'), `--input=${FIXTURE_P002}`],
-      { encoding: 'utf8', cwd: root },
+      { encoding: 'utf8', cwd: root, env: { ...process.env, STARLOOP_EXCLUDE_PATTERN: '^P002$' } },
     );
     assert.equal(result.status, 0, `stderr: ${result.stderr}`);
     assert.ok(!result.stdout.includes('P002'), `P002 must not appear in text output: ${result.stdout}`);

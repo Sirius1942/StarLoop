@@ -20,7 +20,7 @@ is the stable control-plane contract for Stage 2 private-team consumers.
 ### `queue` object
 
 ```json
-{ "name": "ark-autobots-loop" }
+{ "name": "starloop" }
 ```
 
 `name` is read from `package.json`. Falls back to `"unknown"` if unavailable.
@@ -43,9 +43,9 @@ Each entry in `tickets` has stable fields:
 ```json
 {
   "schemaVersion": "1",
-  "rootDir": "/Users/sirius.chen/.openclaw/workspace/bumblebee-workspace/ark-autobots-loop",
+  "rootDir": "/path/to/your/workspace/starloop",
   "assignee": null,
-  "queue": { "name": "ark-autobots-loop" },
+  "queue": { "name": "starloop" },
   "counts": { "total": 49, "open": 1, "done": 47, "other": 1 },
   "tickets": [
     {

@@ -106,7 +106,7 @@ This ticket is complete only if:
 - It is executed via \`./bin/ralph-loop.mjs once\` using Claude Code (\`claude -p <prompt>\`).
 - \`logs/ralph-loop.audit.jsonl\` has matching \`claude-start\` and \`claude-finish\` entries for this ticket.
 - \`claude-finish.exitCode\` is \`0\`.
-- \`npm test\` passes in \`ark-autobots-loop\`.
+- \`npm test\` passes in this queue repository.
 `;
 }
 

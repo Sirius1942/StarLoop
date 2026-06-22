@@ -12,16 +12,15 @@
  *   --input=<file>   Path to a previously-generated scanner JSON report.
  *                    Mutually exclusive with --root.
  *   --root=<path>    Run the scanner live against this directory root.
- *                    Defaults to /Users/sirius.chen/Projects when neither
- *                    flag is provided.
+ *                    Defaults to STARLOOP_PROJECTS_ROOT env var, or current
+ *                    working directory if neither flag nor env var is set.
  *   --limit=<n>      Maximum candidates to emit (1–3, default 3).
  *   --json           Emit a JSON array instead of human-readable text.
  *
  * Behaviour:
  *   - Read-only: never creates tickets or writes files.
- *   - Skips P002 and avoid-category projects.
- *   - Prefers software-development improvements (Ark tools, Starwheel tools,
- *     dev-quality tooling) over business/commercialisation work.
+ *   - Skips projects matching STARLOOP_EXCLUDE_PATTERN (env var) and avoid-category projects.
+ *   - Prefers software-development improvements over business/commercialisation work.
  *   - Each candidate includes: title, rationale, safety notes, and suggested
  *     verification commands.
  *
@@ -36,7 +35,7 @@ import { spawnSync } from 'node:child_process';
 import { buildRecommendations, loadReport } from './starwheel-recommend.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_ROOT = '/Users/sirius.chen/Projects';
+const DEFAULT_ROOT = process.env.STARLOOP_PROJECTS_ROOT ?? null;
 
 // ── argument parsing ─────────────────────────────────────────────────────────
 
@@ -66,7 +65,7 @@ const limit     = Math.max(1, Math.min(3, Number.parseInt(limitRaw, 10) || 3));
 
 /**
  * Produce a human-readable safety note for a candidate recommendation.
- * Always flags that this is read-only and P002 work is excluded.
+ * Always flags that this is read-only and excluded projects are filtered.
  *
  * @param {{ project: string, category: string, suggestedTicket: string|null }} rec
  * @returns {string}
@@ -74,7 +73,7 @@ const limit     = Math.max(1, Math.min(3, Number.parseInt(limitRaw, 10) || 3));
 export function buildSafetyNote(rec) {
   const parts = [
     'read-only scan — no files written',
-    'P002 business/commercialisation work excluded',
+    'excluded projects filtered (set STARLOOP_EXCLUDE_PATTERN to customise)',
   ];
 
   if (rec.category === 'caution') {
@@ -178,7 +177,7 @@ if (isMain) {
   };
 
   console.log(`[starwheel-planning-candidate] ${new Date().toISOString()}`);
-  console.log(`  ${candidates.length} planning candidate(s)  (P002 excluded; avoid skipped; limit=${limit})`);
+  console.log(`  ${candidates.length} planning candidate(s)  (excluded projects filtered; avoid skipped; limit=${limit})`);
   console.log('');
 
   if (candidates.length === 0) {

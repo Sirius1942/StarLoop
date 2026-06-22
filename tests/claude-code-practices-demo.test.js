@@ -3,6 +3,10 @@
  *
  * Smoke-level tests that verify the demo artefacts exist and are valid.
  * These run as part of `npm test` in ark-autobots-loop.
+ *
+ * The demo root is resolved from the CLAUDE_DEMO_ROOT environment variable,
+ * falling back to a conventional workspace path. If the path does not exist,
+ * all tests in this suite are skipped (integration-only, not required in CI).
  */
 
 import { describe, it } from 'node:test';
@@ -10,16 +14,23 @@ import assert from 'node:assert/strict';
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-const DEMO_ROOT = '/Users/sirius.chen/.openclaw/workspace/bumblebee-workspace/claude-code-practices-demo';
+// Resolve demo root: env var → conventional bumblebee path → skip
+const DEMO_ROOT = process.env.CLAUDE_DEMO_ROOT
+  ?? join(
+      process.env.HOME ?? '/tmp',
+      '.openclaw', 'workspace', 'bumblebee-workspace', 'claude-code-practices-demo',
+    );
+
+const SKIP = !existsSync(DEMO_ROOT);
 
 describe('claude-code-practices-demo', () => {
-  it('README.md exists and is non-trivial', () => {
+  it('README.md exists and is non-trivial', { skip: SKIP ? `demo root not found: ${DEMO_ROOT}` : false }, () => {
     const p = join(DEMO_ROOT, 'README.md');
     assert.ok(existsSync(p), 'README.md should exist');
     assert.ok(statSync(p).size > 100, 'README.md should be > 100 bytes');
   });
 
-  it('scripts/smoke.mjs exists and is non-trivial', () => {
+  it('scripts/smoke.mjs exists and is non-trivial', { skip: SKIP ? `demo root not found: ${DEMO_ROOT}` : false }, () => {
     const p = join(DEMO_ROOT, 'scripts', 'smoke.mjs');
     assert.ok(existsSync(p), 'smoke.mjs should exist');
     assert.ok(statSync(p).size > 50, 'smoke.mjs should be > 50 bytes');
@@ -27,13 +38,13 @@ describe('claude-code-practices-demo', () => {
 
   // --- ticket-016 artifacts ---
 
-  it('hooks/guardrail-simulation.mjs exists and is non-trivial', () => {
+  it('hooks/guardrail-simulation.mjs exists and is non-trivial', { skip: SKIP ? `demo root not found: ${DEMO_ROOT}` : false }, () => {
     const p = join(DEMO_ROOT, 'hooks', 'guardrail-simulation.mjs');
     assert.ok(existsSync(p), 'guardrail-simulation.mjs should exist');
     assert.ok(statSync(p).size > 200, 'guardrail-simulation.mjs should be > 200 bytes');
   });
 
-  it('hooks/guardrail-simulation exports evaluateHookEvent with correct decisions', async () => {
+  it('hooks/guardrail-simulation exports evaluateHookEvent with correct decisions', { skip: SKIP ? `demo root not found: ${DEMO_ROOT}` : false }, async () => {
     const { evaluateHookEvent } = await import(join(DEMO_ROOT, 'hooks', 'guardrail-simulation.mjs'));
     // sensitive paths should be blocked
     assert.strictEqual(evaluateHookEvent({ tool: 'Write', path: '/etc/passwd' }).decision, 'block');
@@ -44,7 +55,7 @@ describe('claude-code-practices-demo', () => {
     assert.strictEqual(evaluateHookEvent({ tool: 'Bash', path: '' }).decision, 'approve');
   });
 
-  it('agents/role-cards.mjs exists and exports ROLES with researcher/tester/reviewer', async () => {
+  it('agents/role-cards.mjs exists and exports ROLES with researcher/tester/reviewer', { skip: SKIP ? `demo root not found: ${DEMO_ROOT}` : false }, async () => {
     const p = join(DEMO_ROOT, 'agents', 'role-cards.mjs');
     assert.ok(existsSync(p), 'role-cards.mjs should exist');
     const { ROLES } = await import(p);
@@ -56,13 +67,13 @@ describe('claude-code-practices-demo', () => {
     }
   });
 
-  it('workflows/slash-command-demo.mjs exists and is non-trivial', () => {
+  it('workflows/slash-command-demo.mjs exists and is non-trivial', { skip: SKIP ? `demo root not found: ${DEMO_ROOT}` : false }, () => {
     const p = join(DEMO_ROOT, 'workflows', 'slash-command-demo.mjs');
     assert.ok(existsSync(p), 'slash-command-demo.mjs should exist');
     assert.ok(statSync(p).size > 200, 'slash-command-demo.mjs should be > 200 bytes');
   });
 
-  it('smoke script runs and exits 0 (covers all 5 artifacts)', async () => {
+  it('smoke script runs and exits 0 (covers all 5 artifacts)', { skip: SKIP ? `demo root not found: ${DEMO_ROOT}` : false }, async () => {
     const { execFile } = await import('node:child_process');
     const { promisify } = await import('node:util');
     const run = promisify(execFile);

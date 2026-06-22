@@ -20,7 +20,7 @@
  *
  * Safety:
  *   - This script is read-only: it does not create, modify, or delete files.
- *   - Does not modify /Users/sirius.chen/Projects/方舟号.
+ *   - Does not modify files outside this queue repository.
  *   - Does not push/deploy/delete data/touch credentials.
  *   - Does not create queues outside this repository.
  */

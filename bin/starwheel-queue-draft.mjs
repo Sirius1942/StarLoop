@@ -13,7 +13,8 @@
  *                     (array from starwheel-recommend) or scanner report JSON.
  *                     Mutually exclusive with --root.
  *   --root=<path>     Run starwheel-recommend live against this root.
- *                     Defaults to /Users/sirius.chen/Projects when omitted.
+ *                     Defaults to STARLOOP_PROJECTS_ROOT env var, or current
+ *                     working directory if neither flag nor env var is set.
  *   --project=<name>  Select a project by name. Defaults to highest-ranked
  *                     safe candidate (good or caution).
  *   --json            Emit a JSON object instead of human-readable text.
@@ -27,7 +28,7 @@
  *
  * Constraints:
  *   - Does NOT create directories or modify any target project.
- *   - P002 and external deployment/business-outreach projects are excluded.
+ *   - Projects matching STARLOOP_EXCLUDE_PATTERN (env var) are excluded.
  *   - Exits 0 always (draft tool, not a linter).
  */
 
@@ -37,27 +38,27 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_ROOT = '/Users/sirius.chen/Projects';
 
-// ── argument parsing ──────────────────────────────────────────────────────────
+// ── argument parsing helper ───────────────────────────────────────────────────
 
-const args = process.argv.slice(2);
-
-function parseFlag(name, fallback = null) {
+function parseFlag(args, name, fallback = null) {
   const prefix = `--${name}=`;
   const hit = args.find((a) => a.startsWith(prefix));
   return hit ? hit.slice(prefix.length) : fallback;
 }
 
-const inputPath   = parseFlag('input');
-const rootArg     = parseFlag('root');
-const projectArg  = parseFlag('project');
-const jsonMode    = args.includes('--json');
-const outputPath  = parseFlag('output');
+// ── Project exclusion ─────────────────────────────────────────────────────────
 
-// ── P002 / business-outreach exclusion ───────────────────────────────────────
+/**
+ * Projects matching this pattern are excluded from all recommendations.
+ * Set STARLOOP_EXCLUDE_PATTERN env var to customise (regex string).
+ */
+const EXCLUDE_PATTERN = process.env.STARLOOP_EXCLUDE_PATTERN
+  ? new RegExp(process.env.STARLOOP_EXCLUDE_PATTERN, 'i')
+  : null;
 
-const P002_PATTERN = /^P002$/i;
+/** For backward compatibility, P002 is excluded unless pattern is overridden. */
+const P002_PATTERN = EXCLUDE_PATTERN ?? /^P002$/i;
 
 // ── queue name derivation ─────────────────────────────────────────────────────
 
@@ -111,7 +112,7 @@ export function buildSafetyNotes(rec) {
 
 /**
  * Produce 1–3 initial software/tooling ticket titles for a project.
- * Avoids P002 and deployment/business-outreach work.
+ * Avoids deployment/business-outreach work.
  *
  * @param {{ project: string, suggestedTicket: string|null, signals: string[], warnings: string[] }} rec
  * @returns {string[]}
@@ -144,9 +145,9 @@ export function buildInitialTickets(rec) {
     tickets.push(`Set up CI workflow for ${project}`);
   }
 
-  // Ensure no deploy/outreach/P002 tickets slip through
+  // Ensure no deploy/outreach or excluded tickets slip through
   return tickets
-    .filter((t) => !/\bP002\b/.test(t))
+    .filter((t) => !P002_PATTERN.test(t))
     .filter((t) => !/deploy|outreach|business launch/i.test(t))
     .slice(0, 3);
 }
@@ -357,74 +358,84 @@ export function selectRecommendation(recs, projectName = null) {
 
 // ── CLI entry point ───────────────────────────────────────────────────────────
 
-const recommendations = loadRecommendations({
-  inputPath: inputPath ? resolve(inputPath) : null,
-  root: rootArg || DEFAULT_ROOT,
-});
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+if (isMain) {
+  const cliArgs    = process.argv.slice(2);
+  const inputPath  = parseFlag(cliArgs, 'input');
+  const rootArg    = parseFlag(cliArgs, 'root');
+  const projectArg = parseFlag(cliArgs, 'project');
+  const jsonMode   = cliArgs.includes('--json');
+  const outputPath = parseFlag(cliArgs, 'output');
 
-const selected = selectRecommendation(recommendations, projectArg ?? null);
+  const recommendations = loadRecommendations({
+    inputPath: inputPath ? resolve(inputPath) : null,
+    root: rootArg || process.cwd(),
+  });
 
-if (!selected) {
-  console.error('[starwheel-queue-draft] ERROR: no suitable project found');
-  process.exit(1);
-}
+  const selected = selectRecommendation(recommendations, projectArg ?? null);
 
-const draft = buildDraft(selected);
-
-if (jsonMode) {
-  console.log(JSON.stringify(draft, null, 2));
-  process.exit(0);
-}
-
-// ── --output: write Markdown to file ─────────────────────────────────────────
-
-if (outputPath) {
-  const absOutput = resolve(outputPath);
-  const markdown  = buildMarkdownExport(draft);
-  try {
-    writeFileSync(absOutput, markdown, 'utf8');
-  } catch (err) {
-    console.error(`[starwheel-queue-draft] ERROR: cannot write to ${absOutput}: ${err.message}`);
+  if (!selected) {
+    console.error('[starwheel-queue-draft] ERROR: no suitable project found');
     process.exit(1);
   }
-  console.log(`[starwheel-queue-draft] Markdown draft written to: ${absOutput}`);
+
+  const draft = buildDraft(selected);
+
+  if (jsonMode) {
+    console.log(JSON.stringify(draft, null, 2));
+    process.exit(0);
+  }
+
+  // ── --output: write Markdown to file ───────────────────────────────────────
+
+  if (outputPath) {
+    const absOutput = resolve(outputPath);
+    const markdown  = buildMarkdownExport(draft);
+    try {
+      writeFileSync(absOutput, markdown, 'utf8');
+    } catch (err) {
+      console.error(`[starwheel-queue-draft] ERROR: cannot write to ${absOutput}: ${err.message}`);
+      process.exit(1);
+    }
+    console.log(`[starwheel-queue-draft] Markdown draft written to: ${absOutput}`);
+    process.exit(0);
+  }
+
+  // ── human-readable output ───────────────────────────────────────────────────
+
+  console.log(`[starwheel-queue-draft] ${new Date().toISOString()}`);
+  console.log(`  Draft plan for: ${draft.project}  (${draft.category}, score ${draft.score})`);
+  console.log('');
+
+  console.log('── Queue Directory Name ─────────────────────────────');
+  console.log(`  ${draft.queueDirectoryName}`);
+  console.log('');
+
+  console.log('── Target Project Path ──────────────────────────────');
+  console.log(`  ${draft.targetProjectPath}`);
+  console.log('');
+
+  console.log('── Rationale ────────────────────────────────────────');
+  console.log(`  ${draft.rationale}`);
+  console.log('');
+
+  console.log('── Safety Notes ─────────────────────────────────────');
+  for (const note of draft.safetyNotes) {
+    console.log(`  ${note}`);
+  }
+  console.log('');
+
+  console.log('── Initial Tickets (1–3) ────────────────────────────');
+  for (let i = 0; i < draft.initialTickets.length; i++) {
+    console.log(`  ${i + 1}. ${draft.initialTickets[i]}`);
+  }
+  console.log('');
+
+  console.log('── Verification Commands ────────────────────────────');
+  for (const cmd of draft.verificationCommands) {
+    console.log(`  $ ${cmd}`);
+  }
+  console.log('');
+
   process.exit(0);
 }
-
-// ── human-readable output ─────────────────────────────────────────────────────
-
-console.log(`[starwheel-queue-draft] ${new Date().toISOString()}`);
-console.log(`  Draft plan for: ${draft.project}  (${draft.category}, score ${draft.score})`);
-console.log('');
-
-console.log('── Queue Directory Name ─────────────────────────────');
-console.log(`  ${draft.queueDirectoryName}`);
-console.log('');
-
-console.log('── Target Project Path ──────────────────────────────');
-console.log(`  ${draft.targetProjectPath}`);
-console.log('');
-
-console.log('── Rationale ────────────────────────────────────────');
-console.log(`  ${draft.rationale}`);
-console.log('');
-
-console.log('── Safety Notes ─────────────────────────────────────');
-for (const note of draft.safetyNotes) {
-  console.log(`  ${note}`);
-}
-console.log('');
-
-console.log('── Initial Tickets (1–3) ────────────────────────────');
-for (let i = 0; i < draft.initialTickets.length; i++) {
-  console.log(`  ${i + 1}. ${draft.initialTickets[i]}`);
-}
-console.log('');
-
-console.log('── Verification Commands ────────────────────────────');
-for (const cmd of draft.verificationCommands) {
-  console.log(`  $ ${cmd}`);
-}
-console.log('');
-
-process.exit(0);

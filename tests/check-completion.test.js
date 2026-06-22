@@ -1,11 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { resolveTicketId, findTicketPath, readAuditEntries, checkCompletion, deriveEvidenceState } from '../bin/check-completion.mjs';
 
 const root = process.cwd();
+const __dirname = dirname(fileURLToPath(import.meta.url));
+// Fixture tickets live in tests/fixtures/, not in doc/tickets/ (production queue).
+const FIXTURES_DIR = join(__dirname, 'fixtures');
 
 // --- Fixture helpers ---
 
@@ -63,7 +67,7 @@ describe('check-completion CLI', () => {
 
   // --- Unit: findTicketPath ---
   it('findTicketPath finds ticket 009 by id "9"', () => {
-    const path = findTicketPath('9');
+    const path = findTicketPath('9', FIXTURES_DIR);
     assert.ok(path, 'should find a path');
     assert.ok(path.endsWith('.md'), 'should be a markdown file');
     assert.ok(path.includes('009'), 'should reference 009');
@@ -92,8 +96,7 @@ describe('check-completion CLI', () => {
   it('checkCompletion returns pass when ticket is done and audit matches', () => {
     const tmpDir = makeTempDir('pass');
     const auditLog = makeAuditLog(tmpDir, [startEntry, finishEntryPass]);
-    const { pass, checks } = checkCompletion('9', { auditLog });
-    // Ticket 009 should already be done after this run; just verify check structure.
+    const { pass, checks } = checkCompletion('9', { auditLog, ticketsDir: FIXTURES_DIR });
     const names = checks.map((c) => c.name);
     assert.ok(names.includes('status-done'));
     assert.ok(names.includes('audit-claude-start'));
@@ -109,7 +112,7 @@ describe('check-completion CLI', () => {
   it('checkCompletion fails when claude-finish is missing', () => {
     const tmpDir = makeTempDir('no-finish');
     const auditLog = makeAuditLog(tmpDir, [startEntry]);
-    const { pass, checks } = checkCompletion('9', { auditLog });
+    const { pass, checks } = checkCompletion('9', { auditLog, ticketsDir: FIXTURES_DIR });
     assert.equal(pass, false);
     const finishCheck = checks.find((c) => c.name === 'audit-claude-finish');
     assert.equal(finishCheck.pass, false);
@@ -120,7 +123,7 @@ describe('check-completion CLI', () => {
   it('checkCompletion fails when exitCode !== 0', () => {
     const tmpDir = makeTempDir('bad-exit');
     const auditLog = makeAuditLog(tmpDir, [startEntry, finishEntryFail]);
-    const { pass, checks } = checkCompletion('9', { auditLog });
+    const { pass, checks } = checkCompletion('9', { auditLog, ticketsDir: FIXTURES_DIR });
     assert.equal(pass, false);
     const exitCheck = checks.find((c) => c.name === 'finish-exit-code-0');
     assert.equal(exitCheck.pass, false);
@@ -153,7 +156,7 @@ describe('check-completion CLI', () => {
     const result = spawnSync(
       'node',
       [join(root, 'bin', 'check-completion.mjs'), '009'],
-      { encoding: 'utf8', env: { ...process.env, RALPH_AUDIT_LOG: auditLog } },
+      { encoding: 'utf8', env: { ...process.env, RALPH_AUDIT_LOG: auditLog, RALPH_TICKETS_DIR: FIXTURES_DIR } },
     );
     // Exit 1 because at least the audit checks will fail (no 009 entry) and status may not be done yet
     // We just verify the output contains FAIL or PASS and the check names
@@ -170,7 +173,7 @@ describe('check-completion CLI', () => {
     const result = spawnSync(
       'node',
       [join(root, 'bin', 'check-completion.mjs'), '--json', '009'],
-      { encoding: 'utf8', env: { ...process.env, RALPH_AUDIT_LOG: auditLog } },
+      { encoding: 'utf8', env: { ...process.env, RALPH_AUDIT_LOG: auditLog, RALPH_TICKETS_DIR: FIXTURES_DIR } },
     );
     let parsed;
     assert.doesNotThrow(() => { parsed = JSON.parse(result.stdout); }, `stdout should be valid JSON: ${result.stdout}`);
@@ -198,7 +201,7 @@ describe('check-completion CLI', () => {
     const result = spawnSync(
       'node',
       [join(root, 'bin', 'check-completion.mjs'), '--json', '009'],
-      { encoding: 'utf8', env: { ...process.env, RALPH_AUDIT_LOG: auditLog } },
+      { encoding: 'utf8', env: { ...process.env, RALPH_AUDIT_LOG: auditLog, RALPH_TICKETS_DIR: FIXTURES_DIR } },
     );
     assert.equal(result.status, 1, 'should exit 1 on FAIL');
     let parsed;
@@ -214,7 +217,7 @@ describe('check-completion CLI', () => {
     const result = spawnSync(
       'node',
       [join(root, 'bin', 'check-completion.mjs'), '009'],
-      { encoding: 'utf8', env: { ...process.env, RALPH_AUDIT_LOG: auditLog } },
+      { encoding: 'utf8', env: { ...process.env, RALPH_AUDIT_LOG: auditLog, RALPH_TICKETS_DIR: FIXTURES_DIR } },
     );
     // Output should reference ticket 9 and the audit checks should be present
     assert.ok(result.stdout.includes('ticket 9'), `expected ticket id in output: ${result.stdout}`);
@@ -251,7 +254,7 @@ describe('check-completion CLI', () => {
       const tmpDir = makeTempDir('ev-pass');
       const auditLog = makeAuditLog(tmpDir, [startEntry, finishEntryPass]);
       // Use a real done ticket (009) — only audit checks matter here
-      const { evidenceState } = checkCompletion('9', { auditLog });
+      const { evidenceState } = checkCompletion('9', { auditLog, ticketsDir: FIXTURES_DIR });
       // We do not know the current status of ticket 009 in the repo, so just verify field is present
       assert.ok(typeof evidenceState === 'string', `expected evidenceState string, got ${evidenceState}`);
       cleanup(tmpDir);

@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -153,7 +153,7 @@ describe('buildPreview', () => {
   it('safetyText contains expected safety keywords', () => {
     const dir = makeTmpDir('build-preview-safety', []);
     const preview = buildPreview({ drafts: SAMPLE_DRAFTS, index: 1, priority: 5, ticketsDir: dir });
-    assert.ok(/P002/i.test(preview.safetyText) || /commercialisation/i.test(preview.safetyText), 'safety text mentions P002 or commercialisation');
+    assert.ok(/excluded|read-only/i.test(preview.safetyText), 'safety text mentions excluded or read-only');
     assert.ok(/read-only/i.test(preview.safetyText), 'safety text mentions read-only');
   });
 
@@ -287,7 +287,7 @@ describe('starwheel-planning-ticket-create-preview CLI', () => {
     assert.equal(result.status, 0, `stderr: ${result.stderr}`);
     const parsed = JSON.parse(result.stdout);
     assert.ok(typeof parsed.safetyText === 'string' && parsed.safetyText.length > 0, 'safetyText must be a non-empty string');
-    assert.ok(/P002|read-only/i.test(parsed.safetyText), 'safetyText must mention P002 or read-only');
+    assert.ok(/excluded|read-only/i.test(parsed.safetyText), 'safetyText must mention excluded or read-only');
   });
 
   it('--write creates exactly one new ticket file', () => {

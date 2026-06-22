@@ -10,7 +10,8 @@ import { CONTRACT, SAMPLE_WORKFLOW, validateWorkflow, parseTicket, buildTaskObje
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, '..');
 const cli = join(root, 'bin', 'ai-agent-github.mjs');
-const ticket040 = join(root, 'doc/tickets/040-add-ai-agent-github-task-change-package-cli.md');
+// Test fixtures live under tests/fixtures/ — never in doc/tickets/ (production queue).
+const ticket040 = join(root, 'tests', 'fixtures', '040-add-ai-agent-github-task-change-package-cli.md');
 
 // ── CONTRACT shape ────────────────────────────────────────────────────────────
 
@@ -546,7 +547,7 @@ describe('gateChangePackage', () => {
 // ── gate command CLI ──────────────────────────────────────────────────────────
 
 describe('ai-agent-github CLI gate command', () => {
-  const ticket041 = join(root, 'doc/tickets/041-add-ai-agent-github-change-package-gate.md');
+  const ticket041 = join(root, 'tests', 'fixtures', '041-add-ai-agent-github-change-package-gate.md');
 
   it('gate --input=<file> exits 0 for a valid package (text mode)', () => {
     // Build a package from ticket 040 and write it to a temp file
@@ -810,7 +811,7 @@ describe('buildEvidenceSummary', () => {
 // ── evidence command CLI ──────────────────────────────────────────────────────
 
 describe('ai-agent-github CLI evidence command', () => {
-  const ticket042 = join(root, 'doc/tickets/042-add-ai-agent-github-gate-evidence-for-board-summaries.md');
+  const ticket042 = join(root, 'tests', 'fixtures', '042-add-ai-agent-github-gate-evidence-for-board-summaries.md');
 
   /** Write a gate result JSON fixture to a temp file and return its path. */
   function writeTmp(name, obj) {

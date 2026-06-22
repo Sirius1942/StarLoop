@@ -68,7 +68,7 @@ pipeline and enables future batch-preview integrations.
 |---|---|---|
 | Board refresh script outside queue repo | Low | Allowed target; covered by existing test |
 | Audit log format change breaks existing tests | Low | Additive field only; no removal |
-| P002 content inadvertently included | Very Low | Explicit exclusion checked in every ticket |
+
 
 ---
 
@@ -140,7 +140,7 @@ npm test
 
 ### T-066 — Render `⚠️` prefix for alert rows in board refresh
 
-**Scope:** `/Users/sirius.chen/.openclaw/workspace/bumblebee-workspace/scripts/refresh-starwheel-board.mjs`, `tests/refresh-starwheel-board.test.js`
+**Scope:** `/path/to/your/workspace/scripts/refresh-starwheel-board.mjs`, `tests/refresh-starwheel-board.test.js`
 
 **Problem:** Even after T-065 adds `alertFlag`, the board refresh does not visually distinguish failed rows from successful ones.
 
@@ -158,7 +158,7 @@ npm test
 
 ### T-067 — Add queue health summary row to `STARWHEEL_BOARD.md`
 
-**Scope:** `/Users/sirius.chen/.openclaw/workspace/bumblebee-workspace/scripts/refresh-starwheel-board.mjs`, `tests/refresh-starwheel-board.test.js`
+**Scope:** `/path/to/your/workspace/scripts/refresh-starwheel-board.mjs`, `tests/refresh-starwheel-board.test.js`
 
 **Problem:** The board shows per-ticket rows but no aggregate health summary (open/done/alert counts).
 
@@ -171,7 +171,7 @@ npm test
 **Verification Command:**
 ```sh
 npm test
-cat /Users/sirius.chen/.openclaw/workspace/bumblebee-workspace/STARWHEEL_BOARD.md | grep "Queue Health"
+cat /path/to/your/workspace/STARWHEEL_BOARD.md | grep "Queue Health"
 ```
 
 ---

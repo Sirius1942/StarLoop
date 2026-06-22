@@ -161,45 +161,48 @@ export function buildExecutionReport(tickets, { dryRun: dry = false } = {}) {
 
 // ── main ──────────────────────────────────────────────────────────────────────
 
-const tickets        = loadQueue();
-const effectiveMode  = resolveMode(rawMode, tickets);
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+if (isMain) {
+  const tickets        = loadQueue();
+  const effectiveMode  = resolveMode(rawMode, tickets);
 
-let report;
-if (effectiveMode === 'thinking') {
-  report = buildThinkingReport(tickets);
-} else {
-  report = buildExecutionReport(tickets, { dryRun });
-}
+  let report;
+  if (effectiveMode === 'thinking') {
+    report = buildThinkingReport(tickets);
+  } else {
+    report = buildExecutionReport(tickets, { dryRun });
+  }
 
-const output = {
-  resolvedMode: effectiveMode,
-  requestedMode: rawMode,
-  ...report,
-};
+  const output = {
+    resolvedMode: effectiveMode,
+    requestedMode: rawMode,
+    ...report,
+  };
 
-if (jsonMode) {
-  console.log(JSON.stringify(output, null, 2));
+  if (jsonMode) {
+    console.log(JSON.stringify(output, null, 2));
+    process.exit(0);
+  }
+
+  // ── human-readable output ───────────────────────────────────────────────────
+
+  console.log(`[starwheel-run-mode] resolved=${effectiveMode}  requested=${rawMode}`);
+  console.log('');
+
+  if (effectiveMode === 'thinking') {
+    console.log('🔭 THINKING MODE');
+    console.log(`  action  : ${report.action}`);
+    console.log(`  details : ${report.details}`);
+  } else {
+    console.log('⚙️  EXECUTION MODE');
+    console.log(`  next ticket : ${report.nextTicket ?? '(none — queue empty)'}`);
+    console.log(`  command     : ${report.command}`);
+    if (report.dryRunOutput) {
+      console.log('');
+      console.log('-- dry-run output --');
+      console.log(report.dryRunOutput);
+    }
+  }
+
   process.exit(0);
 }
-
-// ── human-readable output ─────────────────────────────────────────────────────
-
-console.log(`[starwheel-run-mode] resolved=${effectiveMode}  requested=${rawMode}`);
-console.log('');
-
-if (effectiveMode === 'thinking') {
-  console.log('🔭 THINKING MODE');
-  console.log(`  action  : ${report.action}`);
-  console.log(`  details : ${report.details}`);
-} else {
-  console.log('⚙️  EXECUTION MODE');
-  console.log(`  next ticket : ${report.nextTicket ?? '(none — queue empty)'}`);
-  console.log(`  command     : ${report.command}`);
-  if (report.dryRunOutput) {
-    console.log('');
-    console.log('-- dry-run output --');
-    console.log(report.dryRunOutput);
-  }
-}
-
-process.exit(0);
