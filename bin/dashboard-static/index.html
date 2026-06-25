@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>StarLoop 监控看板</title>
+  <link rel="stylesheet" href="/dashboard-static/style.css">
+</head>
+<body>
+  <header>
+    <h1>StarLoop 监控看板</h1>
+    <span id="conn-status" class="status-dot disconnected">● 连接中…</span>
+  </header>
+
+  <section id="highlight">
+    <div id="current-ticket"><strong>当前执行中：</strong><span id="cur-id">—</span></div>
+    <div id="next-ticket"><strong>下一张票：</strong><span id="nxt-id">—</span></div>
+  </section>
+
+  <main>
+    <aside id="counts">
+      <div class="count-row open">待执行 <strong id="c-open">—</strong></div>
+      <div class="count-row blocked">阻塞中 <strong id="c-blocked">—</strong></div>
+      <div class="count-row done">已完成 <strong id="c-done">—</strong></div>
+    </aside>
+
+    <section id="dag-container">
+      <h2>票据依赖图 <button id="dag-toggle">折叠</button></h2>
+      <svg id="dag-svg"></svg>
+    </section>
+  </main>
+
+  <section id="audit-log">
+    <h2>最近执行记录</h2>
+    <table id="audit-table">
+      <thead>
+        <tr>
+          <th>时间</th>
+          <th>事件</th>
+          <th>票据</th>
+          <th>耗时</th>
+          <th>退出码</th>
+        </tr>
+      </thead>
+      <tbody id="audit-body"></tbody>
+    </table>
+  </section>
+
+  <script src="/dashboard-static/dashboard.js"></script>
+</body>
+</html>

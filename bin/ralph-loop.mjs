@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, appendFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, appendFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
-const ticketsDir = join(rootDir, 'doc', 'tickets');
+// RALPH_TICKETS_DIR allows tests (and multi-queue tooling) to point the CLI
+// at a custom ticket directory without modifying the project layout.
+const ticketsDir = process.env.RALPH_TICKETS_DIR ?? join(rootDir, 'doc', 'tickets');
 const logsDir = join(rootDir, 'logs');
 const auditLog = join(logsDir, 'ralph-loop.audit.jsonl');
 
@@ -62,15 +64,75 @@ function isLockStale(lockedAt) {
   return Date.now() - ts > STALE_LOCK_MS;
 }
 
+/**
+ * Parse a comma-separated deps string into an array of trimmed IDs.
+ * Returns an empty array when the field is absent or blank.
+ *
+ * Example: "067-add-mcp, 068-add-unified-json" → ["067-add-mcp", "068-add-unified-json"]
+ */
+function parseDeps(raw) {
+  if (!raw) return [];
+  return raw.split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * Given a flat ticket array, compute which tickets are blocked by unfinished deps.
+ * Also detects dependency cycles via DFS and emits a warning to stderr.
+ *
+ * Returns a new array with each ticket annotated with:
+ *   blocked: boolean   — true when at least one dep is not yet `done`
+ *   cycle:   boolean   — true when this ticket participates in a dependency cycle
+ */
+function annotateBlocked(tickets) {
+  const byId = new Map(tickets.map((t) => [t.id, t]));
+
+  // Cycle detection via DFS coloring: white=0, grey=1 (in-stack), black=2 (done)
+  const color = new Map(tickets.map((t) => [t.id, 0]));
+  const cycleIds = new Set();
+
+  function dfs(id) {
+    if (color.get(id) === 2) return; // already fully explored
+    if (color.get(id) === 1) {       // back-edge → cycle
+      cycleIds.add(id);
+      return;
+    }
+    color.set(id, 1);
+    const ticket = byId.get(id);
+    if (ticket) {
+      for (const depId of ticket.deps) dfs(depId);
+    }
+    color.set(id, 2);
+  }
+
+  for (const t of tickets) dfs(t.id);
+
+  if (cycleIds.size > 0) {
+    process.stderr.write(
+      `[ralph-loop] WARNING: dependency cycle detected involving: ${[...cycleIds].join(', ')}\n`,
+    );
+  }
+
+  return tickets.map((t) => {
+    const blocked = t.deps.some((depId) => {
+      const dep = byId.get(depId);
+      return !dep || dep.status !== 'done';
+    });
+    return { ...t, blocked, cycle: cycleIds.has(t.id) };
+  });
+}
+
 function listTickets() {
   if (!existsSync(ticketsDir)) return [];
-  return readdirSync(ticketsDir)
+  const raw = readdirSync(ticketsDir)
     .filter((name) => name.endsWith('.md'))
     .map((name) => {
       const path = join(ticketsDir, name);
       const text = readFileSync(path, 'utf8');
       const fields = readFrontMatter(text);
       const lockedAt = fields.lockedAt ?? null;
+      // Read title from first H1 line after front-matter
+      const bodyMatch = text.replace(/^---[\s\S]*?---\n/, '').match(/^#\s+(.+)/m);
+      const title = bodyMatch ? bodyMatch[1].trim() : null;
       return {
         id: fields.id ?? name.replace(/\.md$/, ''),
         status: fields.status ?? 'unknown',
@@ -79,11 +141,16 @@ function listTickets() {
         lockOwner: fields.lockOwner ?? null,
         lockedAt,
         lockStale: isLockStale(lockedAt),
+        deps: parseDeps(fields.deps ?? ''),
+        // blocked and cycle are filled in by annotateBlocked() below
         path,
         relPath: relative(rootDir, path),
+        title,
       };
     })
     .sort((left, right) => right.priority - left.priority || left.relPath.localeCompare(right.relPath));
+
+  return annotateBlocked(raw);
 }
 
 /**
@@ -103,18 +170,42 @@ function isAccessible(ticket, assignee) {
 
 /**
  * Return the next open ticket reachable by `assignee`.
+ * Blocked tickets (whose deps are not all done) are skipped.
  * Pass `assignee=null` to use the pre-lock legacy behaviour (no locked tickets).
  */
 function nextTicket(assignee = null) {
   return listTickets().find(
-    (ticket) => ticket.status === 'open' && isAccessible(ticket, assignee),
+    (ticket) => ticket.status === 'open' && !ticket.blocked && isAccessible(ticket, assignee),
   );
 }
 
-function buildPrompt(ticket) {
+/**
+ * Build the ancestor chain context for a ticket: all direct deps that are done.
+ * Gives claude visibility into what was already accomplished before this ticket.
+ *
+ * @param {object} ticket  the ticket being executed
+ * @param {object[]} all   full ticket list from listTickets()
+ * @returns {object[]}     completed direct deps, sorted by priority desc
+ */
+function buildChainContext(ticket, all) {
+  if (!ticket || ticket.deps.length === 0) return [];
+  const byId = new Map(all.map((t) => [t.id, t]));
+  return ticket.deps
+    .map((id) => byId.get(id))
+    .filter((t) => t && t.status === 'done')
+    .sort((a, b) => b.priority - a.priority);
+}
+
+function buildPrompt(ticket, allTickets = []) {
   const ticketLine = ticket
     ? `Prioritize this ticket: ${ticket.relPath}`
     : 'No open ticket was preselected; inspect doc/tickets and stop if none are open.';
+
+  // Task chain context: list completed prerequisites so claude understands the sequence.
+  const chain = buildChainContext(ticket, allTickets);
+  const chainClause = chain.length > 0
+    ? `\nTask chain context (completed prerequisites):\n${chain.map((t) => `- [done] ${t.id}: ${t.title ?? t.id}`).join('\n')}`
+    : '';
 
   // Extra paths from config file or STARLOOP_EXTRA_PATHS env var (colon-separated).
   const envPaths = (process.env.STARLOOP_EXTRA_PATHS ?? '').split(':').filter(Boolean);
@@ -135,7 +226,7 @@ function buildPrompt(ticket) {
 
 Goal:
 - Inspect doc/tickets in this queue repository.
-- ${ticketLine}
+- ${ticketLine}${chainClause}
 - Implement exactly one open ticket end-to-end.
 - This ticket must be executed by Claude Code through this claude -p <prompt> run; manual completion is not valid.
 - The default target is this queue repository.${extraPathsClause}
@@ -152,14 +243,99 @@ Safety:
 - Keep changes small and easy to review.${extraRulesText}`;
 }
 
+/**
+ * Build the thinking-wheel prompt used when --auto-think fires.
+ *
+ * Claude is asked to inspect the queue state, scan for the best next task,
+ * and create exactly one new ticket using ticket-generator.mjs — then stop.
+ * It must NOT execute any existing ticket; that is the execution wheel's job.
+ */
+function buildThinkingPrompt() {
+  const cfgRoot = userConfig.projectsRoot ?? process.env.STARLOOP_PROJECTS_ROOT ?? null;
+  const rootClause = cfgRoot
+    ? `The projects root to scan is: ${cfgRoot}.`
+    : 'No projectsRoot is configured — focus on improving this queue repository itself.';
+
+  const cfgRules = Array.isArray(userConfig.extraSafetyRules) ? userConfig.extraSafetyRules : [];
+  const extraRulesText = cfgRules.length > 0
+    ? '\n' + cfgRules.map((r) => `- ${r}`).join('\n')
+    : '';
+
+  return `You are the thinking wheel of a dual-wheel AI task queue. The execution queue is currently empty. Your job is to decide what to work on next and create exactly one new ticket.
+
+Goal:
+- Inspect doc/tickets/ in this queue repository to understand what has already been done.
+- ${rootClause}
+- Identify the single most valuable next improvement (prefer software quality, tests, or tooling over documentation).
+- Create exactly one new ticket using: node bin/ticket-generator.mjs --title="<title>" --priority=<n> --requirements="<details>"
+- The new ticket must be actionable and verifiable with npm test.
+- Do not execute any existing or newly created ticket — ticket execution is the execution wheel's job.
+- Summarize which ticket you created and why.
+
+Safety:
+- Do not push to remotes.
+- Do not send network requests.
+- Do not modify files outside this queue repository.
+- Keep changes small and easy to review.${extraRulesText}`;
+}
+
+/**
+ * Run one thinking-wheel iteration via claude -p.
+ * Returns the claude exit code (0 = success, non-zero = failure).
+ *
+ * @param {{ dryRun?: boolean }} opts
+ * @returns {number}
+ */
+function runThinking({ dryRun = false } = {}) {
+  const prompt = buildThinkingPrompt();
+  const claudeVersion = spawnSync('claude', ['--version'], { encoding: 'utf8' });
+  const versionText = (claudeVersion.stdout || claudeVersion.stderr || '').trim();
+
+  appendAudit({
+    event: dryRun ? 'thinking-dry-run' : 'thinking-start',
+    command: 'claude -p <thinking-prompt>',
+    claudeVersion: versionText || null,
+  });
+
+  if (dryRun) {
+    console.log('[dry-run] Would run thinking wheel: claude -p <thinking-prompt>');
+    console.log('[dry-run] Thinking prompt:');
+    console.log(prompt);
+    return 0;
+  }
+
+  const startedAt = Date.now();
+  const result = spawnSync('claude', ['-p', prompt], {
+    cwd: rootDir,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  if (result.stdout) process.stdout.write(result.stdout);
+  if (result.stderr) process.stderr.write(result.stderr);
+
+  appendAudit({
+    event: 'thinking-finish',
+    exitCode: result.status,
+    durationMs: Date.now() - startedAt,
+    stdoutPreview: result.stdout?.slice(0, 1000) ?? '',
+    stderrPreview: result.stderr?.slice(0, 1000) ?? '',
+  });
+
+  return result.status ?? 1;
+}
+
 function appendAudit(event) {
   mkdirSync(logsDir, { recursive: true });
   appendFileSync(auditLog, `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`);
 }
 
 function runClaude({ dryRun = false, assignee = null } = {}) {
-  const ticket = nextTicket(assignee);
-  const prompt = buildPrompt(ticket);
+  const allTickets = listTickets();
+  const ticket = allTickets.find(
+    (t) => t.status === 'open' && !t.blocked && isAccessible(t, assignee),
+  );
+  const prompt = buildPrompt(ticket, allTickets);
   const claudeVersion = spawnSync('claude', ['--version'], { encoding: 'utf8' });
   const versionText = (claudeVersion.stdout || claudeVersion.stderr || '').trim();
 
@@ -258,8 +434,10 @@ function printStatus(assignee = null, { compact = false, json = false } = {}) {
     const hasActiveLock = tickets.some(
       (t) => t.status === 'open' && t.lockOwner && !t.lockStale,
     );
+    const blockedCount = tickets.filter((t) => t.status === 'open' && t.blocked).length;
     console.log(JSON.stringify({
       openCount: counts.open,
+      blockedCount,
       doneCount: counts.done,
       nextTicket: open[0]?.relPath ?? null,
       hasActiveLock,
@@ -279,7 +457,7 @@ function printStatus(assignee = null, { compact = false, json = false } = {}) {
     assignee: assignee ?? null,
     queue: base.queue,
     counts,
-    tickets: tickets.map(({ id, status, priority, assignee: ta, lockOwner, lockedAt, lockStale, relPath }) => ({
+    tickets: tickets.map(({ id, status, priority, assignee: ta, lockOwner, lockedAt, lockStale, deps, blocked, relPath, title }) => ({
       id,
       status,
       priority,
@@ -287,12 +465,244 @@ function printStatus(assignee = null, { compact = false, json = false } = {}) {
       lockOwner,
       lockedAt,
       lockStale,
+      deps,
+      blocked,
+      title,
       path: relPath,
     })),
     nextTicket: base.nextTicket,
     auditLog: base.auditLog,
     generatedAt: base.generatedAt,
   }, null, 2));
+}
+
+/**
+ * Build the dependency graph as { nodes, edges } for the dashboard and tooling.
+ *
+ * Nodes include all tickets. Edges encode "dep must finish before dependent":
+ *   { from: depId, to: ticketId }
+ *
+ * Tickets with no deps and nothing depending on them appear as isolated nodes.
+ */
+function buildGraph() {
+  const tickets = listTickets();
+  const nodes = tickets.map(({ id, status, priority, blocked, cycle, deps, title }) => ({
+    id,
+    status,
+    priority,
+    blocked,
+    cycle: cycle ?? false,
+    deps,
+    title,
+  }));
+  const edges = [];
+  for (const t of tickets) {
+    for (const depId of t.deps) {
+      edges.push({ from: depId, to: t.id });
+    }
+  }
+  return { nodes, edges };
+}
+
+/**
+ * Build a chain view for a single ticket: traverse deps (ancestors) and
+ * dependents (descendants) to produce the full ordered chain.
+ *
+ * @param {string} ticketId
+ * @param {object[]} tickets  from listTickets()
+ * @returns {{ ancestors: object[], target: object|null, descendants: object[] }}
+ */
+function buildChainView(ticketId, tickets) {
+  const byId = new Map(tickets.map((t) => [t.id, t]));
+
+  // Dependents map: id → list of tickets that depend on it
+  const dependents = new Map(tickets.map((t) => [t.id, []]));
+  for (const t of tickets) {
+    for (const depId of t.deps) {
+      if (dependents.has(depId)) dependents.get(depId).push(t);
+    }
+  }
+
+  // BFS backwards through deps to collect ancestors (in order from root)
+  const ancestors = [];
+  const visited = new Set();
+  const queue = [...(byId.get(ticketId)?.deps ?? [])];
+  while (queue.length > 0) {
+    const id = queue.shift();
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const t = byId.get(id);
+    if (t) {
+      ancestors.unshift(t); // prepend so root is first
+      queue.push(...t.deps);
+    }
+  }
+
+  // BFS forwards through dependents to collect descendants
+  const descendants = [];
+  const fVisited = new Set();
+  const fQueue = [...(dependents.get(ticketId) ?? [])];
+  while (fQueue.length > 0) {
+    const t = fQueue.shift();
+    if (fVisited.has(t.id)) continue;
+    fVisited.add(t.id);
+    descendants.push(t);
+    fQueue.push(...(dependents.get(t.id) ?? []));
+  }
+
+  return { ancestors, target: byId.get(ticketId) ?? null, descendants };
+}
+
+/**
+ * Print all connected task chains (groups of tickets connected via deps).
+ * Isolated tickets (no deps, no dependents) are listed separately.
+ *
+ * @param {object[]} tickets
+ * @param {{ json: boolean }} opts
+ */
+function printAllChains(tickets, { json = false } = {}) {
+  const dependents = new Map(tickets.map((t) => [t.id, []]));
+  for (const t of tickets) {
+    for (const depId of t.deps) {
+      if (dependents.has(depId)) dependents.get(depId).push(t.id);
+    }
+  }
+
+  // Find chain roots: tickets with no deps (or deps all done) and at least one dependent
+  const chains = [];
+  const inChain = new Set();
+
+  // Topological grouping: find all connected components
+  const components = [];
+  const visited = new Set();
+  for (const t of tickets) {
+    if (visited.has(t.id)) continue;
+    if (t.deps.length === 0 && (dependents.get(t.id) ?? []).length === 0) continue; // isolated
+    // BFS to find entire connected component (undirected)
+    const component = [];
+    const q = [t.id];
+    while (q.length > 0) {
+      const id = q.shift();
+      if (visited.has(id)) continue;
+      visited.add(id);
+      const ticket = tickets.find((x) => x.id === id);
+      if (!ticket) continue;
+      component.push(ticket);
+      q.push(...ticket.deps);
+      q.push(...(dependents.get(id) ?? []));
+    }
+    if (component.length > 0) components.push(component);
+  }
+
+  const isolated = tickets.filter(
+    (t) => t.deps.length === 0 && (dependents.get(t.id) ?? []).length === 0,
+  );
+
+  if (json) {
+    console.log(JSON.stringify({ chains: components, isolated }, null, 2));
+    return;
+  }
+
+  if (components.length === 0 && isolated.length === 0) {
+    console.log('(no tickets)');
+    return;
+  }
+
+  for (const [i, comp] of components.entries()) {
+    console.log(`\n── 任务链 ${i + 1} (${comp.length} 张票) ──`);
+    // Sort component by topological order (by # of deps resolved)
+    for (const t of comp.sort((a, b) => a.deps.length - b.deps.length || b.priority - a.priority)) {
+      const status = t.status === 'done' ? '✓' : t.blocked ? '⊘' : '○';
+      const depsStr = t.deps.length > 0 ? ` ← [${t.deps.join(', ')}]` : '';
+      console.log(`  [${status}] ${t.id}  p=${t.priority}${depsStr}`);
+      if (t.title) console.log(`       ${t.title}`);
+    }
+  }
+
+  if (isolated.length > 0) {
+    console.log(`\n── 独立票据 (${isolated.length} 张) ──`);
+    for (const t of isolated) {
+      const status = t.status === 'done' ? '✓' : '○';
+      console.log(`  [${status}] ${t.id}  p=${t.priority}  ${t.title ?? ''}`);
+    }
+  }
+}
+
+/**
+ * Create a series of tickets from a plan spec.
+ * spec is an array of { title, priority?, requirements?, deps? }
+ * When --serial is set (or parsed from --steps), each ticket auto-deps on the previous.
+ *
+ * @param {object[]} spec
+ * @param {{ dryRun: boolean, ticketsDir: string, serial: boolean }} opts
+ * @returns {string[]}  created file paths
+ */
+function createPlanTickets(spec, { dryRun = false, ticketsDir: dir, serial = false } = {}) {
+  const { nextTicketId, slugify, buildTicketContent } = _ticketGenUtils(dir);
+  const created = [];
+  let prevId = null;
+
+  for (const [i, item] of spec.entries()) {
+    const id = nextTicketId();
+    const rawSlug = slugify(item.title);
+    // When slug is generic (all-CJK title → 'task'), append step index to keep unique
+    const slug = rawSlug === 'task' ? `step-${i + 1}` : rawSlug;
+    const deps = item.deps ?? (serial && prevId ? [prevId] : []);
+    const depsLine = deps.length > 0 ? `deps: ${deps.join(', ')}\n` : '';
+    const filename = `${id}-${slug}.md`;
+    const path = `${dir}/${filename}`;
+    const priority = item.priority ?? 40;
+    const reqText = item.requirements ?? '';
+    const fullId = `${id}-${slug}`;
+    const content = `---\nid: ${fullId}\nstatus: open\npriority: ${priority}\n${depsLine}---\n\n# ${item.title}\n\n## Requirements\n\n${reqText || '<!-- Describe what needs to be done. -->'}\n\n## Completion Evidence\n\nThis ticket is complete only if:\n\n- It is executed via \`./bin/ralph-loop.mjs once\` using Claude Code (\`claude -p <prompt>\`).\n- \`logs/ralph-loop.audit.jsonl\` has matching \`claude-start\` and \`claude-finish\` entries for this ticket.\n- \`claude-finish.exitCode\` is \`0\`.\n- \`npm test\` passes in this queue repository.\n`;
+
+    if (dryRun) {
+      console.log(`[dry-run] Would create: ${path}`);
+      console.log(`  id: ${fullId}  deps: ${deps.length > 0 ? deps.join(', ') : '(none)'}`);
+    } else {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path, content, 'utf8');
+      console.log(`created: ${filename}${deps.length > 0 ? `  deps=[${deps.join(', ')}]` : ''}`);
+    }
+
+    prevId = fullId;
+    created.push(path);
+  }
+  return created;
+}
+
+/**
+ * Minimal inline re-implementation of ticket-generator utilities to avoid
+ * a synchronous dynamic import. Kept in sync with ticket-generator.mjs.
+ */
+function _ticketGenUtils(dir) {
+  // Slugify: keep ASCII alphanumeric, convert everything else to dashes.
+  // For CJK/non-ASCII chars, use unicode codepoint shorthand so slugs stay
+  // filename-safe and somewhat meaningful to the system.
+  function slugify(title) {
+    return title
+      .toLowerCase()
+      .replace(/[^\x00-\x7f]/g, () => '')   // strip non-ASCII (CJK etc.)
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      || 'task';                              // fallback if title is all CJK
+  }
+  // Use a closure so nextTicketId increments across multiple calls in one run
+  let _cached = null;
+  function nextTicketId() {
+    if (_cached === null) {
+      if (!existsSync(dir)) { _cached = 1; }
+      else {
+        const nums = readdirSync(dir)
+          .filter((f) => f.endsWith('.md'))
+          .map((f) => Number.parseInt(f.split('-')[0], 10))
+          .filter((n) => !Number.isNaN(n));
+        _cached = nums.length > 0 ? Math.max(...nums) + 1 : 1;
+      }
+    }
+    return String(_cached++).padStart(3, '0');
+  }
+  return { slugify, nextTicketId };
 }
 
 function printHelp() {
@@ -303,28 +713,52 @@ Commands:
   next-ticket  Print the next open ticket path
   once         Run one Claude Code iteration
   loop         Run bounded repeated iterations
-  help         Show this help
+  graph        Print ticket dependency DAG as JSON {nodes, edges}
+  chain        Show task chains (connected tickets via deps)
+  plan         Create a group of tickets with dependency relationships
+
+chain options:
+  --id=<ticket-id>   Show full ancestor + descendant chain for one ticket
+  --json             Output as JSON
+
+plan options:
+  --title=<text>     Parent task title (creates serial chain with --steps)
+  --steps=<s1,s2>    Comma-separated step titles; each step deps on the previous
+  --from-file=<path> Read plan spec from JSON file (array of {title,priority?,deps?,requirements?})
+  --priority=<n>     Base priority for created tickets (default 40)
+  --dry-run          Show what would be created without writing files
 
 Options:
   --dry-run            Print the Claude prompt without invoking Claude Code
   --assignee=<id>      Worker identity; used to skip tickets locked by others
   --max-runs=<n>       Loop count for loop command, default 3
   --sleep=<seconds>    Delay between loop runs, default 5
+  --auto-think         When the queue is empty during loop, invoke the thinking
+                       wheel (claude -p) to generate new tickets, then continue.
+                       Without this flag, loop exits with code 1 on empty queue.
   --summary            Output compact single-line JSON for status (no tickets array)
   --compact            Alias for --summary
   --json               Output minimal JSON; for status: {openCount,doneCount,nextTicket,hasActiveLock,lastAuditEntry}
                        for next-ticket: {found,path,id,priority,title,hasActiveLock}
 
 Environment variables:
-  RALPH_ASSIGNEE       Equivalent to --assignee=<id>
-  RALPH_DRY_UN=1       Equivalent to --dry-run
-  RALPH_MAX_RUNS=<n>   Equivalent to --max-runs=<n>
-  RALPH_SLEEP_SECONDS  Equivalent to --sleep=<seconds>
+  RALPH_ASSIGNEE          Equivalent to --assignee=<id>
+  RALPH_DRY_RUN=1         Equivalent to --dry-run
+  RALPH_MAX_RUNS=<n>      Equivalent to --max-runs=<n>
+  RALPH_SLEEP_SECONDS     Equivalent to --sleep=<seconds>
+  RALPH_AUTO_THINK=1      Equivalent to --auto-think
+  RALPH_TICKETS_DIR       Override the tickets directory (default: doc/tickets)
 
 Stale-lock policy:
   A lockOwner field older than 1 hour (lockedAt timestamp) is ignored and the
   ticket is treated as unlocked.  This prevents abandoned locks from blocking
   the queue indefinitely.
+
+Auto-think behaviour (--auto-think):
+  When loop detects an empty queue (runClaude returns exit code 1), it invokes
+  the thinking wheel once via runThinking().  If thinking succeeds (exit 0) and
+  new tickets appear, the next loop iteration resumes execution mode.  If the
+  thinking wheel also finds nothing to do, loop exits cleanly with code 0.
 `);
 }
 
@@ -357,15 +791,108 @@ if (command === 'status') {
 } else if (command === 'once') {
   process.exit(runClaude({ dryRun: hasFlag('dry-run') || process.env.RALPH_DRY_RUN === '1', assignee }));
 } else if (command === 'loop') {
-  const maxRuns = Number.parseInt(parseFlag('max-runs', process.env.RALPH_MAX_RUNS ?? '3'), 10);
+  const maxRuns   = Number.parseInt(parseFlag('max-runs', process.env.RALPH_MAX_RUNS ?? '3'), 10);
   const sleepSeconds = Number.parseInt(parseFlag('sleep', process.env.RALPH_SLEEP_SECONDS ?? '5'), 10);
+  const autoThink = hasFlag('auto-think') || process.env.RALPH_AUTO_THINK === '1';
+  const isDryRun  = hasFlag('dry-run') || process.env.RALPH_DRY_RUN === '1';
+
+  // Track whether we've already run the thinking wheel in this loop so we
+  // don't loop infinitely when thinking produces no tickets.
+  let thinkingUsed = false;
+
   for (let run = 1; run <= maxRuns; run += 1) {
     console.log(`== Ralph loop run ${run}/${maxRuns} ==`);
-    const exitCode = runClaude({ dryRun: hasFlag('dry-run') || process.env.RALPH_DRY_RUN === '1', assignee });
-    if (exitCode !== 0) process.exit(exitCode);
+    const exitCode = runClaude({ dryRun: isDryRun, assignee });
+
+    if (exitCode === 0) {
+      // Successful execution — reset the thinking guard for the next run.
+      thinkingUsed = false;
+    } else if (exitCode === 1 && autoThink && !thinkingUsed) {
+      // Queue is empty and auto-think is enabled — invoke the thinking wheel.
+      console.log('== Thinking wheel: queue empty, generating new tickets ==');
+      const thinkCode = runThinking({ dryRun: isDryRun });
+      thinkingUsed = true;
+      if (thinkCode !== 0) {
+        // Thinking wheel itself failed — propagate the error.
+        process.exit(thinkCode);
+      }
+      // Re-run the same loop iteration slot so the new ticket gets executed.
+      run -= 1;
+    } else if (exitCode === 1 && autoThink && thinkingUsed) {
+      // Thinking ran but produced no new open tickets — nothing left to do.
+      console.log('== Thinking wheel produced no new tickets; loop complete ==');
+      process.exit(0);
+    } else if (exitCode !== 0) {
+      process.exit(exitCode);
+    }
+
     if (run < maxRuns && sleepSeconds > 0) {
       spawnSync('sleep', [String(sleepSeconds)], { stdio: 'inherit' });
     }
+  }
+} else if (command === 'graph') {
+  console.log(JSON.stringify(buildGraph(), null, hasFlag('compact') ? 0 : 2));
+} else if (command === 'chain') {
+  const targetId = parseFlag('id', null);
+  const jsonMode = hasFlag('json');
+  const tickets = listTickets();
+  if (targetId) {
+    const { ancestors, target, descendants } = buildChainView(targetId, tickets);
+    if (jsonMode) {
+      console.log(JSON.stringify({ ancestors, target, descendants }, null, 2));
+    } else {
+      if (!target) {
+        console.error(`chain: ticket "${targetId}" not found`);
+        process.exit(1);
+      }
+      const fmt = (t, prefix) => {
+        const s = t.status === 'done' ? '✓' : t.blocked ? '⊘' : '○';
+        console.log(`${prefix}[${s}] ${t.id}  p=${t.priority}  ${t.title ?? ''}`);
+      };
+      if (ancestors.length > 0) {
+        console.log('── 前置链 ──');
+        for (const t of ancestors) fmt(t, '  ');
+        console.log('     │');
+      }
+      console.log('── 当前票据 ──');
+      fmt(target, '  ');
+      if (descendants.length > 0) {
+        console.log('     │');
+        console.log('── 后续链 ──');
+        for (const t of descendants) fmt(t, '  ');
+      }
+    }
+  } else {
+    printAllChains(tickets, { json: jsonMode });
+  }
+} else if (command === 'plan') {
+  const isDryRun = hasFlag('dry-run') || process.env.RALPH_DRY_RUN === '1';
+  const fromFile = parseFlag('from-file', null);
+  const stepsRaw = parseFlag('steps', null);
+  const basePriority = Number.parseInt(parseFlag('priority', '40'), 10);
+  const dir = ticketsDir;
+
+  let spec;
+  if (fromFile) {
+    try {
+      spec = JSON.parse(readFileSync(fromFile, 'utf8'));
+      if (!Array.isArray(spec)) throw new Error('plan file must be a JSON array');
+    } catch (err) {
+      console.error(`plan: cannot read plan file: ${err.message}`);
+      process.exit(1);
+    }
+    createPlanTickets(spec, { dryRun: isDryRun, ticketsDir: dir, serial: false });
+  } else if (stepsRaw) {
+    const steps = stepsRaw.split(',').map((s) => s.trim()).filter(Boolean);
+    if (steps.length === 0) {
+      console.error('plan: --steps must contain at least one step title');
+      process.exit(1);
+    }
+    spec = steps.map((title) => ({ title, priority: basePriority }));
+    createPlanTickets(spec, { dryRun: isDryRun, ticketsDir: dir, serial: true });
+  } else {
+    console.error('plan: provide --steps=<s1,s2,...> or --from-file=<path>');
+    process.exit(2);
   }
 } else {
   printHelp();

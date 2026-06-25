@@ -49,10 +49,15 @@ describe('ralph-loop status --json', () => {
     );
   });
 
-  it('has exactly the five required fields', () => {
+  it('has exactly the six required fields', () => {
     const status = getOutput();
     const keys = Object.keys(status).sort();
-    assert.deepEqual(keys, ['doneCount', 'hasActiveLock', 'lastAuditEntry', 'nextTicket', 'openCount']);
+    assert.deepEqual(keys, ['blockedCount', 'doneCount', 'hasActiveLock', 'lastAuditEntry', 'nextTicket', 'openCount']);
+  });
+
+  it('has blockedCount as a number', () => {
+    const { blockedCount } = getOutput();
+    assert.equal(typeof blockedCount, 'number', 'blockedCount must be a number');
   });
 
   it('has hasActiveLock as a boolean', () => {
