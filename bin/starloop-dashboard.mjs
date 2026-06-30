@@ -179,6 +179,20 @@ function handleRequest(req, res, { auditTail }) {
     return;
   }
 
+  // ── Friendly short routes for static pages ────────────────────────────────
+  // /workbench  or  /workbench.html  → serve workbench.html directly
+  if (pathname === '/workbench' || pathname === '/workbench.html') {
+    const p = join(staticDir, 'workbench.html');
+    if (!existsSync(p)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('workbench.html not found');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(readFileSync(p));
+    return;
+  }
+
   // ── GET /dashboard-static/:file ───────────────────────────────────────────
   if (pathname.startsWith('/dashboard-static/')) {
     const relative = pathname.slice('/dashboard-static/'.length);
