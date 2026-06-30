@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, appendFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -23,11 +23,79 @@ try {
   // config file is optional; ignore load errors
 }
 
-// Tickets directory resolution (priority: env var > config file > default).
-// This lets you store tickets anywhere — e.g. in a shared workspace like 方舟号.
-const ticketsDir = process.env.RALPH_TICKETS_DIR
-  ?? (userConfig.ticketsDir ? resolve(userConfig.ticketsDir) : null)
-  ?? join(rootDir, 'doc', 'tickets');
+// ── Ticket directories resolution ─────────────────────────────────────────────
+//
+// ticketsDirs is the resolved list of directories to scan for tickets.
+//
+// Priority (highest first):
+//   1. RALPH_TICKETS_DIR env var  — single path, overrides everything
+//   2. config.ticketsGlob         — glob pattern like "projects/*/待办/starloop"
+//                                   relative to config.ticketsGlobRoot (or ARK root)
+//   3. config.ticketsDirs         — explicit array of absolute paths
+//   4. config.ticketsDir          — single path (legacy / simple case)
+//   5. default: <starloop>/doc/tickets
+//
+// All resolved dirs are created on demand when a ticket is written into them.
+
+function resolveTicketsDirs() {
+  // 1. Env var — single path, highest priority
+  if (process.env.RALPH_TICKETS_DIR) {
+    return [resolve(process.env.RALPH_TICKETS_DIR)];
+  }
+
+  // 2. Glob pattern — e.g. "projects/*/待办/starloop"
+  if (userConfig.ticketsGlob) {
+    const globRoot = userConfig.ticketsGlobRoot
+      ? resolve(userConfig.ticketsGlobRoot)
+      : rootDir;
+    return expandGlob(globRoot, userConfig.ticketsGlob);
+  }
+
+  // 3. Array of explicit paths
+  if (Array.isArray(userConfig.ticketsDirs) && userConfig.ticketsDirs.length > 0) {
+    return userConfig.ticketsDirs.map((p) => resolve(p));
+  }
+
+  // 4. Single path (legacy)
+  if (userConfig.ticketsDir) {
+    return [resolve(userConfig.ticketsDir)];
+  }
+
+  // 5. Default
+  return [join(rootDir, 'doc', 'tickets')];
+}
+
+// Expand a glob pattern with a single '*' wildcard into matching directories.
+// Only one wildcard segment is supported. Returns dirs that exist on disk.
+// e.g. expandGlob('/ark', 'projects/STAR/starloop') where STAR = literal '*'
+//   scans /ark/projects/ subdirs, returns /ark/projects/D/starloop for each D that exists.
+function expandGlob(root, glob) {
+  const parts = glob.split('/');
+  const starIdx = parts.indexOf('*');
+
+  if (starIdx === -1) {
+    // No wildcard — treat as plain path
+    const p = resolve(root, glob);
+    return existsSync(p) ? [p] : [];
+  }
+
+  // Build prefix path up to (but not including) the star segment
+  const prefix = resolve(root, ...parts.slice(0, starIdx));
+  // Suffix after the star segment
+  const suffix = parts.slice(starIdx + 1);
+
+  if (!existsSync(prefix)) return [];
+
+  return readdirSync(prefix, { withFileTypes: true })
+    .filter((e) => e.isDirectory())
+    .map((e) => resolve(prefix, e.name, ...suffix))
+    .filter((p) => existsSync(p));
+}
+
+const ticketsDirs = resolveTicketsDirs();
+// Legacy single-dir alias (used in a few places that don't need multi-dir)
+const ticketsDir = ticketsDirs[0];
+
 
 const command = process.argv[2] ?? 'help';
 const args = process.argv.slice(3);
@@ -125,18 +193,18 @@ function annotateBlocked(tickets) {
 }
 
 function listTickets() {
-  if (!existsSync(ticketsDir)) return [];
-  const raw = readdirSync(ticketsDir)
-    .filter((name) => name.endsWith('.md'))
-    .map((name) => {
-      const path = join(ticketsDir, name);
+  // Collect tickets from all configured directories (supports multi-dir glob).
+  const raw = [];
+  for (const dir of ticketsDirs) {
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir).filter((n) => n.endsWith('.md'))) {
+      const path = join(dir, name);
       const text = readFileSync(path, 'utf8');
       const fields = readFrontMatter(text);
       const lockedAt = fields.lockedAt ?? null;
-      // Read title from first H1 line after front-matter
       const bodyMatch = text.replace(/^---[\s\S]*?---\n/, '').match(/^#\s+(.+)/m);
       const title = bodyMatch ? bodyMatch[1].trim() : null;
-      return {
+      raw.push({
         id: fields.id ?? name.replace(/\.md$/, ''),
         status: fields.status ?? 'unknown',
         priority: Number.parseInt(fields.priority ?? '0', 10),
@@ -145,14 +213,15 @@ function listTickets() {
         lockedAt,
         lockStale: isLockStale(lockedAt),
         deps: parseDeps(fields.deps ?? ''),
-        // blocked and cycle are filled in by annotateBlocked() below
+        // dir: the directory this ticket belongs to (useful for multi-dir setups)
+        ticketDir: dir,
         path,
         relPath: relative(rootDir, path),
         title,
-      };
-    })
-    .sort((left, right) => right.priority - left.priority || left.relPath.localeCompare(right.relPath));
-
+      });
+    }
+  }
+  raw.sort((a, b) => b.priority - a.priority || a.relPath.localeCompare(b.relPath));
   return annotateBlocked(raw);
 }
 
@@ -729,6 +798,7 @@ plan options:
   --steps=<s1,s2>    Comma-separated step titles; each step deps on the previous
   --from-file=<path> Read plan spec from JSON file (array of {title,priority?,deps?,requirements?})
   --priority=<n>     Base priority for created tickets (default 40)
+  --project=<name>   Target project directory (e.g. P006); matched against ticketsDirs paths
   --dry-run          Show what would be created without writing files
 
 Options:
@@ -873,7 +943,30 @@ if (command === 'status') {
   const fromFile = parseFlag('from-file', null);
   const stepsRaw = parseFlag('steps', null);
   const basePriority = Number.parseInt(parseFlag('priority', '40'), 10);
-  const dir = ticketsDir;
+  const projectFilter = parseFlag('project', null); // e.g. --project=P006
+
+  // Resolve target directory:
+  //   --project=<name>  → find the matching dir among ticketsDirs
+  //   (default)         → use ticketsDir (first dir, or create in first configured dir)
+  let targetDir = ticketsDir;
+  if (projectFilter) {
+    const match = ticketsDirs.find((d) => d.includes(projectFilter));
+    if (match) {
+      targetDir = match;
+    } else {
+      // Project dir doesn't exist yet — construct it from glob pattern if possible
+      if (userConfig.ticketsGlob && userConfig.ticketsGlobRoot) {
+        const globRoot = resolve(userConfig.ticketsGlobRoot);
+        const suffix = userConfig.ticketsGlob.replace('*', projectFilter);
+        targetDir = resolve(globRoot, suffix);
+        console.log(`[plan] Creating new project ticket dir: ${targetDir}`);
+      } else {
+        console.error(`plan: no ticket directory found matching project "${projectFilter}"`);
+        console.error(`      Available dirs:\n${ticketsDirs.map((d) => '      ' + d).join('\n')}`);
+        process.exit(1);
+      }
+    }
+  }
 
   let spec;
   if (fromFile) {
@@ -884,7 +977,7 @@ if (command === 'status') {
       console.error(`plan: cannot read plan file: ${err.message}`);
       process.exit(1);
     }
-    createPlanTickets(spec, { dryRun: isDryRun, ticketsDir: dir, serial: false });
+    createPlanTickets(spec, { dryRun: isDryRun, ticketsDir: targetDir, serial: false });
   } else if (stepsRaw) {
     const steps = stepsRaw.split(',').map((s) => s.trim()).filter(Boolean);
     if (steps.length === 0) {
@@ -892,7 +985,7 @@ if (command === 'status') {
       process.exit(1);
     }
     spec = steps.map((title) => ({ title, priority: basePriority }));
-    createPlanTickets(spec, { dryRun: isDryRun, ticketsDir: dir, serial: true });
+    createPlanTickets(spec, { dryRun: isDryRun, ticketsDir: targetDir, serial: true });
   } else {
     console.error('plan: provide --steps=<s1,s2,...> or --from-file=<path>');
     process.exit(2);
