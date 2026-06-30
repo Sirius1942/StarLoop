@@ -102,13 +102,11 @@ describe('dashboard-api: status --json', () => {
     );
   });
 
-  it('nextTicket when non-null starts with doc/tickets/', () => {
+  it('nextTicket when non-null is a string (path to ticket file)', () => {
     const { nextTicket } = getStatus();
     if (nextTicket !== null) {
-      assert.ok(
-        nextTicket.startsWith('doc/tickets/'),
-        `nextTicket should be a relative path under doc/tickets/, got: ${nextTicket}`,
-      );
+      assert.equal(typeof nextTicket, 'string', `nextTicket must be a string, got: ${typeof nextTicket}`);
+      assert.ok(nextTicket.endsWith('.md'), `nextTicket should end with .md, got: ${nextTicket}`);
     }
   });
 });

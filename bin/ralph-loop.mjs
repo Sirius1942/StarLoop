@@ -6,15 +6,12 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
-// RALPH_TICKETS_DIR allows tests (and multi-queue tooling) to point the CLI
-// at a custom ticket directory without modifying the project layout.
-const ticketsDir = process.env.RALPH_TICKETS_DIR ?? join(rootDir, 'doc', 'tickets');
 const logsDir = join(rootDir, 'logs');
 const auditLog = join(logsDir, 'ralph-loop.audit.jsonl');
 
 // ── Load user config (optional) ───────────────────────────────────────────────
 // Users can copy starloop.config.example.mjs → starloop.config.mjs to set
-// extraAllowedPaths, extraSafetyRules, etc. The file is gitignored.
+// extraAllowedPaths, extraSafetyRules, ticketsDir, etc. The file is gitignored.
 let userConfig = {};
 try {
   const cfgPath = join(rootDir, 'starloop.config.mjs');
@@ -25,6 +22,12 @@ try {
 } catch {
   // config file is optional; ignore load errors
 }
+
+// Tickets directory resolution (priority: env var > config file > default).
+// This lets you store tickets anywhere — e.g. in a shared workspace like 方舟号.
+const ticketsDir = process.env.RALPH_TICKETS_DIR
+  ?? (userConfig.ticketsDir ? resolve(userConfig.ticketsDir) : null)
+  ?? join(rootDir, 'doc', 'tickets');
 
 const command = process.argv[2] ?? 'help';
 const args = process.argv.slice(3);

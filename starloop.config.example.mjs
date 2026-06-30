@@ -12,6 +12,18 @@
 
 export default {
   /**
+   * Directory where ticket files (*.md) are stored.
+   * Tickets can live anywhere — a shared workspace, iCloud, a separate repo.
+   * StarLoop itself never needs to contain any ticket files.
+   *
+   * Override: RALPH_TICKETS_DIR env var
+   * Default: <starloop-repo>/doc/tickets
+   *
+   * Example: '/Users/yourname/Library/Mobile Documents/com~apple~CloudDocs/方舟号/starloop-tickets'
+   */
+  ticketsDir: null,
+
+  /**
    * Root directory where your target projects live.
    * Used by the planning (thinking wheel) tools when scanning for candidates.
    *
@@ -48,7 +60,7 @@ export default {
    * Example:
    *   extraSafetyRules: [
    *     'Do not modify any file under src/generated/.',
-   *     'Always run the linter after making changes.',
+   *     'Always run the linter after using claude.',
    *   ]
    */
   extraSafetyRules: [],

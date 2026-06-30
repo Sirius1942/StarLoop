@@ -100,7 +100,7 @@ describe('ralph-loop next-ticket --json', () => {
     const out = result.stdout.trim();
     if (out) {
       assert.ok(!out.startsWith('{'), 'plain output must not be JSON');
-      assert.ok(out.includes('doc/tickets/'), 'plain output should be a ticket path');
+      assert.ok(out.endsWith('.md'), `plain output should be a path to a .md file, got: ${out}`);
     }
   });
 });
