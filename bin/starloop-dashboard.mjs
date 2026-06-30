@@ -13,7 +13,7 @@
  *   node bin/starloop-dashboard.mjs [options]
  *
  * Options:
- *   --port=<n>         Listen port (default 3000)
+ *   --port=<n>         Listen port (default 7272)
  *   --host=<addr>      Listen address (default 127.0.0.1)
  *   --open             Open the browser automatically after start
  *   --audit-tail=<n>   Number of recent audit entries to show (default 20)
@@ -270,7 +270,7 @@ function handleRequest(req, res, { auditTail }) {
 if (isMain) {
   const argv = process.argv.slice(2);
 
-  const port     = parseInt(parseFlag(argv, 'port', '3000'), 10);
+  const port     = parseInt(parseFlag(argv, 'port', '7272'), 10);
   const host     = parseFlag(argv, 'host', '127.0.0.1');
   const auditTail = parseInt(parseFlag(argv, 'audit-tail', '20'), 10);
   const openBrowser = hasFlag(argv, 'open');

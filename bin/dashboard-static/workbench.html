@@ -337,7 +337,7 @@ body {
   </div>
 </div>
 <script>
-const API = 'http://localhost:3000';
+const API = 'http://localhost:7272';
 let monitorTimer = null;
 let cmdHistory = [];
 let histIdx = -1;
@@ -424,7 +424,7 @@ function statusIcon(status, blocked) {
 }
 
 function notConnected() {
-  appendBlock(`<div class="err">✗ 无法连接到 Dashboard 服务器 (localhost:3000)</div>
+  appendBlock(`<div class="err">✗ 无法连接到 Dashboard 服务器 (localhost:7272)</div>
 <div class="dim">请先启动服务器：</div>
 <div class="info">  node bin/starloop-dashboard.mjs --open</div>`);
 }
