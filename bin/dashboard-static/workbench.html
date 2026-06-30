@@ -412,7 +412,7 @@ function ts(iso) {
 function shortPath(p) {
   if (!p) return '—';
   // Show last 3 segments
-  const parts = p.replace(/\/g,'/').split('/');
+  const parts = p.replace(/\\/g, '/').split('/');
   return parts.length > 3 ? '…/' + parts.slice(-3).join('/') : p;
 }
 
@@ -765,26 +765,48 @@ document.getElementById('cmd-input').addEventListener('keydown', e => {
 
 // ── Boot ──────────────────────────────────────────────────────────────────────
 async function boot() {
-  appendBlock(`<div class="banner">
-  ___ _            _                         
- / __| |_ __ _ _ _| |   ___  ___  _ __  
- \__ \ _/ _\` | '_| |__/ _ \/ _ \| '_ \ 
- |___/\__\__,_|_| |____\___/\___/| .__/ 
-                                  |_|    </div>
-<div class="banner-sub">工作台 v1.0  —  任务队列控制台</div>
-<div class="banner-sub dim" style="margin-top:4px">输入 <span style="color:#79c0ff">help</span> 查看可用命令，或点击左侧快捷按钮</div>`);
+  // Banner — avoid backtick/backslash conflicts in template literals
+  const bannerLines = [
+    ' ___  _              _                         ',
+    '/ __|| |_  __ _  _ _| |   ___  ___  _ __      ',
+    '\\__ \\|  _|/ _` |`| `|__/ _ \\/ _ \\| `_ \\  ',
+    '|___/ \\__|\\__,_|_|_|____\\___/\\___/| .__/  ',
+    '                                   |_|         ',
+  ];
+  const bannerHtml = [
+    '<div class="banner" style="line-height:1.4">',
+    bannerLines.map(l => esc(l)).join('\n'),
+    '</div>',
+    '<div class="banner-sub" style="margin-top:4px">工作台 v1.0 — 任务队列控制台</div>',
+    '<div class="banner-sub dim" style="margin-top:2px">输入 <span style="color:#79c0ff">help</span> 查看可用命令，或点击左侧快捷按钮</div>',
+  ].join('');
+  appendBlock(bannerHtml);
 
   const ok = await checkConn();
   if (ok) {
     await COMMANDS.status();
   } else {
-    appendBlock(`<div class="warn">Dashboard 服务器未运行</div>
-<div class="dim">启动命令：<span class="info">node bin/starloop-dashboard.mjs --open</span></div>
-<div class="dim">服务器启动后，命令将自动连接</div>`);
+    appendBlock(
+      '<div class="warn">⚠ Dashboard 服务器未运行（localhost:7272）</div>' +
+      '<div class="dim">启动命令：<span class="info">node bin/starloop-dashboard.mjs --open</span></div>' +
+      '<div class="dim">服务器启动后，刷新页面即可连接</div>'
+    );
   }
 
   document.getElementById('cmd-input').focus();
 }
+
+// Catch and display any JS errors in the terminal output area
+window.onerror = function(msg, src, line) {
+  const o = document.getElementById('output');
+  if (o) {
+    const d = document.createElement('div');
+    d.className = 'out-line err';
+    d.textContent = '[JS Error] ' + msg + ' (' + (src||'') + ':' + line + ')';
+    o.appendChild(d);
+  }
+  return false;
+};
 
 boot();
 </script>
