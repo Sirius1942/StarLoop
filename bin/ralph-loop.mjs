@@ -7,7 +7,11 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
 const logsDir = join(rootDir, 'logs');
-const auditLog = join(logsDir, 'ralph-loop.audit.jsonl');
+// RALPH_AUDIT_LOG lets tests (and advanced users) redirect the audit log
+// without touching the real logs/ directory.
+const auditLog = process.env.RALPH_AUDIT_LOG
+  ? resolve(process.env.RALPH_AUDIT_LOG)
+  : join(logsDir, 'ralph-loop.audit.jsonl');
 
 // ── Load user config (optional) ───────────────────────────────────────────────
 // Users can copy starloop.config.example.mjs → starloop.config.mjs to set
@@ -448,6 +452,31 @@ function runClaude({ dryRun = false, assignee = null } = {}) {
     stdoutPreview: result.stdout?.slice(0, 1000) ?? '',
     stderrPreview: result.stderr?.slice(0, 1000) ?? '',
   });
+
+  // ── Post-ticket skill-review hook ─────────────────────────────────────────
+  // After a successful execution (exit 0), invoke skill-review to extract any
+  // reusable skills from the completed ticket.  Failure must not affect the
+  // main flow: we log the outcome and continue regardless.
+  if (result.status === 0 && ticket?.id) {
+    appendAudit({
+      event: 'skill-review-start',
+      ticketId: ticket.id,
+    });
+
+    const srResult = spawnSync(
+      'node',
+      [join(__dirname, 'skill-review.mjs'), `--ticket-id=${ticket.id}`],
+      { cwd: rootDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+
+    if (srResult.stderr) process.stderr.write(srResult.stderr);
+
+    appendAudit({
+      event: 'skill-review-finish',
+      ticketId: ticket.id,
+      exitCode: srResult.status ?? 1,
+    });
+  }
 
   return result.status ?? 1;
 }
