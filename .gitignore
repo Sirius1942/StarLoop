@@ -7,3 +7,7 @@ logs/
 .env.*
 # User-specific config (copy from starloop.config.example.mjs)
 starloop.config.mjs
+# StarWatch reporter local state (registration token, approvals cache) —
+# see doc/design-traceability-and-control-center.md Part 2 and
+# bin/starwatch-reporter.mjs
+.starwatch/

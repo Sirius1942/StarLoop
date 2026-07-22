@@ -1,6 +1,11 @@
 # StarLoop 测试清单
 
-总计：696 个测试用例，687 通过，9 跳过（外部依赖），0 失败
+总计：892 个测试用例，883 通过，9 跳过（外部依赖），0 失败
+
+> **说明**：下方模块索引和详细用例表生成于 2026-06-22（696 个用例快照），此后新增的测试文件
+> （`tests/trace-id.test.js`、`tests/ticket-approval-gate.test.js`、`tests/starwatch-reporter.test.js`
+> 等，参见 `doc/design-traceability-and-control-center.md` Phase 1/2 实现落地记录）尚未逐条录入下表，
+> 但已计入本文顶部及末尾统计摘要的总数。
 
 ---
 
@@ -664,18 +669,25 @@
 
 | 分类 | 数量 |
 |------|------|
-| 总测试用例 | 696 |
-| 通过 (✅) | 687 |
+| 总测试用例 | 842 |
+| 通过 (✅) | 833 |
 | 跳过 (⏭️) | 9 |
 | 失败 (❌) | 0 |
 
-**跳过的测试（外部依赖）：**
+**跳过的测试（外部依赖，与 2026-06-22 快照一致）：**
 
 - `starloop queue / refresh-starwheel-board.mjs exists` — 需要 `scripts/refresh-starwheel-board.mjs` 存在于上级目录
 - `starloop queue / refresh-starwheel-board.mjs --dry-run includes starloop` — 同上
 - `refresh-starwheel-board --dry-run` 相关测试（约 7 个）— 依赖外部看板刷新脚本
 
-**生成时间：** 2026-06-22
+**新增测试文件（未逐条录入上方模块索引，仅计入总数）：**
+
+- `tests/trace-id.test.js` — traceId 生成、W3C traceparent、engine 适配层
+- `tests/ticket-approval-gate.test.js` — `requiresApproval` 调度门禁
+- `tests/starwatch-reporter.test.js` — StarWatch reporter，含对真实服务器子进程的端到端验证
+- `tests/invoke-engine-env.test.js` — `invokeEngine()` 传给 `claude` 子进程的 TRACEPARENT/OTEL_RESOURCE_ATTRIBUTES 环境变量验证
+
+**统计更新时间：** 2026-07-17（详细用例表仍为 2026-06-22 快照，见文件顶部说明）
 
 **测试运行命令：** `npm test`（Node.js built-in test runner）
 

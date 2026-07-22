@@ -106,6 +106,11 @@ Key environment variables:
 | `STARLOOP_EXCLUDE_PATTERN` | Regex to exclude projects from recommendations | _(none)_ |
 | `RALPH_ASSIGNEE` | Worker identity for ticket locking | _(none)_ |
 | `RALPH_AUDIT_LOG` | Override audit log path | `logs/ralph-loop.audit.jsonl` |
+| `RALPH_WORKER_ID` | Machine label recorded on every audit entry | `os.hostname()` |
+| `STARWATCH_URL` | StarWatch server URL for multi-machine reporting (see below) — **optional, all variables below only matter if this is set** | _(none — reporter disabled)_ |
+| `STARWATCH_WORKER_ID` | Worker identity used when registering/reporting to StarWatch | `RALPH_WORKER_ID` → `os.hostname()` |
+| `STARWATCH_STATE_DIR` | Where `starwatch-reporter.mjs` keeps its local state (`state.json`, `approvals-cache.json`) | `.starwatch/` |
+| `STARWATCH_APPROVALS_CACHE` | Override path to the approvals cache file `ralph-loop.mjs`'s approval gate reads | `.starwatch/approvals-cache.json` |
 
 ---
 
@@ -143,6 +148,28 @@ node bin/ticket-generator.mjs --title="..." [--priority=10] [--requirements="...
 node bin/check-completion.mjs <ticketId> [--json]
 node bin/audit-summary.mjs [--last=20] [--event=claude-finish] [--json]
 ```
+
+---
+
+## Multi-Machine Monitoring & Approval (StarWatch)
+
+If you run StarLoop on more than one machine, **StarWatch** (a separate,
+sibling project) lets every worker report its queue status and audit log to
+one place, and lets you approve sensitive tickets from a single browser tab
+regardless of which machine raised them. This is entirely optional — every
+`ralph-loop.mjs` command still makes zero network calls; only the reporter
+below does.
+
+```sh
+# Add to a ticket's front-matter to require human sign-off before it runs:
+requiresApproval: true
+
+# Report this worker's status/audit log to StarWatch and pull back decisions:
+node bin/starwatch-reporter.mjs register   # one-time
+node bin/starwatch-reporter.mjs sync       # run on a schedule
+```
+
+See **[doc/design-traceability-and-control-center.md](doc/design-traceability-and-control-center.md)** for the full design (traceIds, the worker↔center protocol, the approval gate) and the "Running on Multiple Machines with StarWatch" section of **[doc/onboarding.md](doc/onboarding.md)** for setup steps.
 
 ---
 

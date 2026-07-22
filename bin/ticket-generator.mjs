@@ -3,12 +3,16 @@
  * ticket-generator.mjs — create a new ticket file under doc/tickets/.
  *
  * Usage:
- *   node bin/ticket-generator.mjs --title="My feature" [--priority=5] [--requirements="text"] [--dry-run]
+ *   node bin/ticket-generator.mjs --title="My feature" [--priority=5] [--requirements="text"] [--requires-approval] [--dry-run]
  *
  * Options:
  *   --title=<text>        (required) ticket title
  *   --priority=<n>        priority number (default: 5)
  *   --requirements=<text> replace the ## Requirements placeholder with this text
+ *   --requires-approval   gate this ticket behind a human approval (StarWatch or a
+ *                         local .starwatch/approvals-cache.json entry) before the
+ *                         scheduler will pick it up — see
+ *                         doc/design-traceability-and-control-center.md §2.6
  *   --dry-run             print the target path and content without writing
  *
  * Environment:
@@ -83,15 +87,21 @@ export function buildFilename(id, title) {
  * @param {string} title         human-readable title
  * @param {number} priority      integer priority
  * @param {string} [requirements] custom requirements text; defaults to placeholder comment
+ * @param {boolean} [requiresApproval] when true, adds `requiresApproval: true` to the
+ *   front-matter (T01-03: kept as the literal string "true" — matching how
+ *   ralph-loop.mjs's readFrontMatter()/listTickets() parses it via
+ *   `fields.requiresApproval === 'true'`, and how createPlanTickets() in
+ *   ralph-loop.mjs already writes it — not a YAML boolean).
  * @returns {string}
  */
-export function buildTicketContent(id, title, priority, requirements) {
+export function buildTicketContent(id, title, priority, requirements, requiresApproval = false) {
   const requirementsBody = requirements ?? '<!-- Describe what needs to be done. -->';
+  const requiresApprovalLine = requiresApproval === true ? 'requiresApproval: true\n' : '';
   return `---
 id: ${id}
 status: open
 priority: ${priority}
----
+${requiresApprovalLine}---
 
 # ${title}
 
@@ -118,19 +128,20 @@ else {
 
 const title = parseFlag('title', null);
 if (!title) {
-  console.error('Usage: ticket-generator.mjs --title="My ticket" [--priority=5] [--requirements="text"] [--dry-run]');
+  console.error('Usage: ticket-generator.mjs --title="My ticket" [--priority=5] [--requirements="text"] [--requires-approval] [--dry-run]');
   process.exit(2);
 }
 
 const priority = Number.parseInt(parseFlag('priority', '5'), 10);
 const requirements = parseFlag('requirements', undefined);
+const requiresApproval = hasFlag('requires-approval');
 const dryRun = hasFlag('dry-run');
 
 const ticketsDir = process.env.RALPH_TICKETS_DIR ?? defaultTicketsDir;
 const id = nextTicketId(ticketsDir);
 const filename = buildFilename(id, title);
 const targetPath = join(ticketsDir, filename);
-const content = buildTicketContent(id, title, priority, requirements);
+const content = buildTicketContent(id, title, priority, requirements, requiresApproval);
 
 console.log(`target: ${targetPath}`);
 

@@ -109,6 +109,20 @@ thinking wheel（`--auto-think`）也是直接 `claude -p`，提示词要求 cla
 
 不需要分步，不需要 scan→recommend→plan 流水线。如果用户想要更智能的规划，应该在**调用前**提供更好的提示词模板，而不是拆分成多次 claude 调用。
 
+### 2.4 为什么必须是 `claude -p`（headless），而不是直接用 `claude`
+
+StarLoop 选 `claude -p "<prompt>"`（headless 模式）而非直接跑 `claude`（交互模式），不是随意的实现细节，而是由 ralph-loop 的"无人值守循环"这个定位直接决定的。两种模式的差异会反过来约束整个架构的设计取舍：
+
+**会话/上下文**：headless 模式下每次 `-p` 调用默认都是全新会话，不记得上一次调用说过什么（`--continue`/`--resume` 可以接续会话，但查找范围限定在当前项目目录内，且 StarLoop 目前没有用它们）。这正是为什么 `buildPrompt()`（`bin/ralph-loop.mjs`）必须把任务链上下文（`buildChainContext`）、安全规则、额外允许路径全部显式塞进每一次 prompt——不能指望 Claude"记得"上一张票做了什么。
+
+**权限处理——最本质的区别**：交互模式下 Claude 每次用新工具都会弹出确认对话框，人在终端里按 Yes/No；headless 模式下**没有 TTY，弹不出对话框**。遇到没被预先允许的工具，默认权限模式下会**直接中止（abort）**，不是静默放行也不是等你确认。这也是为什么 StarLoop 的 prompt 里必须把"Do not push to remotes / Do not send network requests"这类规则写死在 Safety 段落——headless 模式下没人能实时按确认键，只能靠 prompt 文本和权限配置提前把边界画清楚。
+
+**能不能现场问人**：交互模式下 Claude 遇到含糊之处可以用 `AskUserQuestion` 停下来问人，等答案回来再继续。headless 模式下这个机制本质上也只是受权限规则约束的一个"工具"，而且**没有任何通道能真正等到人的输入**（没有 stdin 交互）；社区反馈显示模型往往是"基于假设直接往下做"而不是真正停下来等。这直接解释了 `requiresApproval` 门禁为什么设计成"票据级跳过 + StarWatch 异步批准"（见 `doc/design-traceability-and-control-center.md` §2.6），而不是让 Claude 在 `-p` 执行中途弹窗问人——headless 模式根本没有"弹窗问人"这条路，审批必须挪到 loop 循环之外去做。
+
+**单次调用内部仍是完整的 agentic loop**：容易误解为"`-p` 是一次问一次答"，但实际上单次 `-p` 调用内部 Claude 依然可以连续多次调用工具（读文件→改代码→跑测试→再读结果→再改），直到它自己判断任务完成才返回——这正是`buildPrompt()`里"Implement exactly one open ticket end-to-end...Run targeted validation, including npm test"这句话能生效的基础。外部（`ralph-loop.mjs`）只能等它整体跑完拿到一个退出码，中途看不到、也管不着。
+
+**可以改进的点**：StarLoop 目前用纯文本输出捕获 `stdoutPreview`/`stderrPreview`，没有用 `--output-format json`。如果切换过去，能直接拿到 Claude Code 官方的 `session_id`、`total_cost_usd`、逐模型成本明细，比现在自己生成 traceId 更进一步（见 `doc/design-traceability-and-control-center.md` §1）。另外官方推荐 headless 场景用 `--bare`（跳过 CLAUDE.md/hooks/skills/plugins/MCP 自动加载，官方文档说未来会成为 `-p` 的默认行为），StarLoop 目前**没有**用 `--bare`——这是刻意的取舍：`buildPrompt()` 依赖 CLAUDE.md 自动生效省去重复书写规则的麻烦，换成 `--bare` 会更"干净可复现"（不同机器跑同样 prompt 结果更一致），但需要把 CLAUDE.md 里的规则显式复制进每次 prompt。
+
 ---
 
 ## 三、任务链与票据依赖系统

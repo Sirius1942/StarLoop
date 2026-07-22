@@ -65,6 +65,30 @@ Each entry in `tickets` has stable fields:
 }
 ```
 
+## `deniedCount` (additive field)
+
+`status --json` also exposes `deniedCount`: the subset of `awaitingApprovalCount`
+whose approval gate was explicitly **denied** (as opposed to simply not yet
+decided). A denied ticket keeps `awaitingApproval: true` and stays gated —
+denying an approval does not auto-transition the ticket to `skip` or any other
+status; it's a signal for a human or the thinking wheel to revisit the ticket.
+`deniedCount` exists so a denied ticket doesn't sit silently indistinguishable
+from "still pending" — see `.starwatch/approvals-cache.json`'s `status` field
+and the `approval-denied` audit event `starwatch-reporter.mjs` appends when it
+first observes a denial. This is additive — `schemaVersion: "1"` is unaffected.
+
+## Relationship to the audit log's `traceId` field
+
+`status --json`'s `lastAuditEntry` is a passthrough of whatever the audit log's
+last line contains — it is not a separate contract. As of the trace-id work in
+`doc/design-traceability-and-control-center.md` Part 1, every `claude-start`/
+`claude-finish`/`thinking-start`/`thinking-finish` audit entry additionally
+carries `traceId` (a ULID, unique per engine invocation), `engine` (currently
+always `"claude-code"`), and `workerId` (machine label, `RALPH_WORKER_ID` or
+hostname). These are additive fields — this document's `schemaVersion: "1"`
+contract is unaffected; consumers that don't know about `traceId` can keep
+ignoring it.
+
 ## Control-plane consumption guide
 
 A future control plane should:

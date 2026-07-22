@@ -75,4 +75,33 @@ export default {
    * Example: '^(demo|poc|archived-.*)$'
    */
   excludePattern: null,
+
+  /**
+   * Label recorded on every audit log entry (claude-start/claude-finish/
+   * thinking-start/thinking-finish) to identify which machine produced it.
+   * Useful once multiple machines report into a shared control plane —
+   * see doc/design-traceability-and-control-center.md.
+   *
+   * Override: RALPH_WORKER_ID env var
+   * Default: os.hostname()
+   *
+   * Example: 'mac-mini-home'
+   */
+  workerId: null,
+
+  /**
+   * StarWatch integration (doc/design-traceability-and-control-center.md
+   * Part 2) — optional. StarWatch is a separate project (sibling repo) that
+   * multiple StarLoop workers can report status/audit logs to and request
+   * ticket approvals from. If `starwatch.url` is not set, bin/starwatch-
+   * reporter.mjs is a complete no-op — ralph-loop.mjs itself never makes
+   * network calls regardless of this setting.
+   *
+   * Override: STARWATCH_URL env var
+   * Default: none (reporter disabled)
+   *
+   * Example:
+   *   starwatch: { url: 'http://mac-mini.local:4173' }
+   */
+  starwatch: { url: null },
 };

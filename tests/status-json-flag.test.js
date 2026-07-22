@@ -49,10 +49,23 @@ describe('ralph-loop status --json', () => {
     );
   });
 
-  it('has exactly the six required fields', () => {
+  it('has exactly the eight required fields', () => {
     const status = getOutput();
     const keys = Object.keys(status).sort();
-    assert.deepEqual(keys, ['blockedCount', 'doneCount', 'hasActiveLock', 'lastAuditEntry', 'nextTicket', 'openCount']);
+    // deniedCount added alongside awaitingApprovalCount (T01-01): denied is a
+    // distinct terminal signal from "not yet decided" — see isApprovalDenied()
+    // in bin/ralph-loop.mjs and doc/starwheel-status-json-contract.md.
+    assert.deepEqual(keys, ['awaitingApprovalCount', 'blockedCount', 'deniedCount', 'doneCount', 'hasActiveLock', 'lastAuditEntry', 'nextTicket', 'openCount']);
+  });
+
+  it('has awaitingApprovalCount as a number', () => {
+    const { awaitingApprovalCount } = getOutput();
+    assert.equal(typeof awaitingApprovalCount, 'number', 'awaitingApprovalCount must be a number');
+  });
+
+  it('has deniedCount as a number', () => {
+    const { deniedCount } = getOutput();
+    assert.equal(typeof deniedCount, 'number', 'deniedCount must be a number');
   });
 
   it('has blockedCount as a number', () => {

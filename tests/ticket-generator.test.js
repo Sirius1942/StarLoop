@@ -1,6 +1,6 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { nextTicketId, slugify, buildFilename, buildTicketContent } from '../bin/ticket-generator.mjs';
@@ -128,6 +128,24 @@ describe('ticket-generator', () => {
       const content = buildTicketContent('014', 'Default Req', 5);
       assert.ok(content.includes('<!-- Describe what needs to be done. -->'), 'default placeholder present');
     });
+
+    // T01-03: requiresApproval must be written as the literal string "true"
+    // (not a YAML boolean) — this is what ralph-loop.mjs's readFrontMatter()
+    // parses via `fields.requiresApproval === 'true'` (see listTickets()).
+    it('omits requiresApproval line by default', () => {
+      const content = buildTicketContent('015', 'No Gate', 5);
+      assert.ok(!content.includes('requiresApproval'), 'requiresApproval must be absent unless explicitly requested');
+    });
+
+    it('adds requiresApproval: true when requested', () => {
+      const content = buildTicketContent('015', 'Gated', 5, undefined, true);
+      assert.match(content, /^requiresApproval: true$/m, 'requiresApproval: true must appear as its own front-matter line');
+    });
+
+    it('does not add requiresApproval when explicitly false', () => {
+      const content = buildTicketContent('015', 'Not Gated', 5, undefined, false);
+      assert.ok(!content.includes('requiresApproval'));
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -183,6 +201,41 @@ describe('ticket-generator', () => {
     assert.equal(result.status, 0, `exited ${result.status}: ${result.stderr}`);
     assert.ok(result.stdout.includes('Demo body'), `output should contain custom requirements: ${result.stdout}`);
     assert.ok(!result.stdout.includes('<!-- Describe what needs to be done. -->'), 'placeholder should be absent');
+  });
+
+  // T01-03: --requires-approval must produce a ticket that ralph-loop.mjs's
+  // approval gate actually recognizes — not just a flag that's silently ignored.
+  it('CLI --requires-approval writes requiresApproval: true, and the resulting ticket is gated by ralph-loop.mjs next-ticket', () => {
+    const dir = makeTicketsDir('cli-requires-approval', []);
+    const genResult = spawnSync(
+      'node',
+      [join(root, 'bin', 'ticket-generator.mjs'), '--title=Risky Change', '--priority=50', '--requires-approval'],
+      { encoding: 'utf8', env: { ...process.env, RALPH_TICKETS_DIR: dir } },
+    );
+    assert.equal(genResult.status, 0, `exited ${genResult.status}: ${genResult.stderr}`);
+    const created = readdirSync(dir).find((f) => f.startsWith('001-'));
+    assert.ok(created, 'expected a 001-*.md file to be created');
+
+    const fileContent = readFileSync(join(dir, created), 'utf8');
+    assert.match(fileContent, /^requiresApproval: true$/m);
+
+    // Add a second, lower-priority, ungated ticket so next-ticket has
+    // somewhere to fall through to if (and only if) the gate works.
+    writeFileSync(join(dir, '002-normal.md'), '---\nid: 002\nstatus: open\npriority: 5\n---\n# Normal\n');
+
+    const cacheDir = join(tmpBase, 'cli-requires-approval-cache');
+    mkdirSync(cacheDir, { recursive: true });
+    const missingCachePath = join(cacheDir, 'does-not-exist.json');
+
+    const ralphLoopBin = join(root, 'bin', 'ralph-loop.mjs');
+    const nextResult = spawnSync(
+      'node',
+      [ralphLoopBin, 'next-ticket', '--json'],
+      { encoding: 'utf8', env: { ...process.env, RALPH_TICKETS_DIR: dir, STARWATCH_APPROVALS_CACHE: missingCachePath } },
+    );
+    assert.equal(nextResult.status, 0, `stderr: ${nextResult.stderr}`);
+    const parsed = JSON.parse(nextResult.stdout);
+    assert.equal(parsed.id, '002', `expected 001 (requires-approval, no cache entry) to be gated, and 002 selected instead; got ${parsed.id}`);
   });
 
   it('ticket-generator.mjs exists', () => {

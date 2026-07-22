@@ -3,6 +3,8 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, appendFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { hostname } from 'node:os';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
@@ -100,6 +102,107 @@ const ticketsDirs = resolveTicketsDirs();
 // Legacy single-dir alias (used in a few places that don't need multi-dir)
 const ticketsDir = ticketsDirs[0];
 
+// Identity of this machine/worker for cross-machine correlation. See
+// doc/design-traceability-and-control-center.md Part 2 — a future control
+// plane distinguishes audit entries by workerId. Purely a label today; no
+// network calls are made.
+const workerId = process.env.RALPH_WORKER_ID ?? userConfig.workerId ?? hostname();
+
+// ── TraceID generation (doc/design-traceability-and-control-center.md §1) ────
+//
+// Every engine invocation (claude -p, and in future codex) gets a unique
+// traceId so retries of the same ticket can be told apart in the audit log,
+// and so an external control plane can correlate audit entries across
+// machines. We record a ULID (time-sortable, human-readable) in the audit
+// log, and derive a W3C `traceparent` value from it to hand to the
+// subprocess via env vars — Claude Code's headless mode reads
+// TRACEPARENT/TRACESTATE and nests its own OTel spans under ours when
+// telemetry is enabled. See https://code.claude.com/docs/en/monitoring-usage
+
+const ULID_ENCODING = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'; // Crockford base32 (no I/L/O/U)
+
+/**
+ * Generate a ULID: 48-bit timestamp (ms) + 80-bit randomness, encoded as
+ * 26 Crockford-base32 characters. Sortable by generation time, unique per
+ * invocation. Zero-dependency (no crypto RNG needed for the random part —
+ * Math.random() is sufficient since this is a correlation id, not a secret).
+ */
+function generateTraceId() {
+  let time = Date.now();
+  const timeChars = new Array(10);
+  for (let i = 9; i >= 0; i -= 1) {
+    timeChars[i] = ULID_ENCODING[time % 32];
+    time = Math.floor(time / 32);
+  }
+  const randomChars = new Array(16);
+  for (let i = 0; i < 16; i += 1) {
+    randomChars[i] = ULID_ENCODING[Math.floor(Math.random() * 32)];
+  }
+  return timeChars.join('') + randomChars.join('');
+}
+
+/**
+ * Derive a deterministic W3C traceparent header value from a traceId.
+ * Format: version(2 hex)-trace-id(32 hex)-parent-id(16 hex)-flags(2 hex)
+ * https://www.w3.org/TR/trace-context/#traceparent-header
+ *
+ * The traceId (ULID) is not itself hex, so we hash it to produce the
+ * 128-bit trace-id and 64-bit parent-id segments Claude Code expects.
+ */
+function toW3CTraceparent(traceId) {
+  const hash = createHash('sha256').update(traceId).digest('hex');
+  const traceIdHex = hash.slice(0, 32);
+  const parentIdHex = hash.slice(32, 48);
+  return `00-${traceIdHex}-${parentIdHex}-01`;
+}
+
+// ── Engine adapter layer ──────────────────────────────────────────────────────
+//
+// StarLoop's wheels invoke an external CLI to do the actual work. Today only
+// Claude Code (`claude -p`) is supported; the project intends to support
+// additional engines (e.g. `codex`) later — see design doc §1.3. This is
+// deliberately a thin registry (which binary, which args), not an
+// agent-orchestration layer — that direction was explicitly rejected in
+// doc/design-agent-and-dashboard.md.
+const ENGINES = {
+  'claude-code': {
+    binary: 'claude',
+    versionArgs: ['--version'],
+    buildArgs: (prompt) => ['-p', prompt],
+  },
+};
+
+function getEngineVersion(engineName) {
+  const engine = ENGINES[engineName];
+  const result = spawnSync(engine.binary, engine.versionArgs, { encoding: 'utf8' });
+  return (result.stdout || result.stderr || '').trim() || null;
+}
+
+/**
+ * Invoke an engine with a prompt, propagating W3C trace context via env vars
+ * so the subprocess's own telemetry (if the user enables it) nests under
+ * this invocation. Returns the raw spawnSync result.
+ *
+ * @param {string} engineName  key into ENGINES, e.g. 'claude-code'
+ * @param {string} prompt
+ * @param {{ traceId: string }} opts
+ */
+function invokeEngine(engineName, prompt, { traceId }) {
+  const engine = ENGINES[engineName];
+  if (!engine) throw new Error(`invokeEngine: unknown engine "${engineName}"`);
+  const traceparent = toW3CTraceparent(traceId);
+  return spawnSync(engine.binary, engine.buildArgs(prompt), {
+    cwd: rootDir,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      TRACEPARENT: traceparent,
+      OTEL_RESOURCE_ATTRIBUTES: `starloop.trace_id=${traceId},starloop.worker_id=${workerId}`,
+    },
+  });
+}
+
 
 const command = process.argv[2] ?? 'help';
 const args = process.argv.slice(3);
@@ -150,6 +253,60 @@ function parseDeps(raw) {
   return raw.split(',').map((s) => s.trim()).filter(Boolean);
 }
 
+// ── Approval gate (doc/design-traceability-and-control-center.md §2.6, Plan A) ─
+//
+// A ticket with `requiresApproval: true` in its front-matter is skipped by
+// the scheduler until a human approves it in StarWatch. This check is
+// purely local and read-only: ralph-loop.mjs itself makes no network calls.
+// The optional bin/starwatch-reporter.mjs writes the approval outcome it
+// learns about (via heartbeat polling) into a small JSON cache file; this
+// function only reads that cache. If StarWatch/the reporter were never set
+// up, the cache file simply doesn't exist and every requiresApproval ticket
+// stays perpetually "awaiting" (skipped) rather than silently executing —
+// fail-closed, not fail-open, since the ticket author explicitly asked for
+// a human gate.
+const approvalsCachePath = process.env.STARWATCH_APPROVALS_CACHE
+  ? resolve(process.env.STARWATCH_APPROVALS_CACHE)
+  : join(rootDir, '.starwatch', 'approvals-cache.json');
+
+function readApprovalsCache() {
+  try {
+    return JSON.parse(readFileSync(approvalsCachePath, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * @param {boolean} requiresApproval
+ * @param {string} ticketId
+ * @param {object} cache  from readApprovalsCache()
+ * @returns {boolean} true when the ticket must NOT be scheduled yet
+ */
+function isAwaitingApproval(requiresApproval, ticketId, cache) {
+  if (!requiresApproval) return false;
+  const entry = cache[ticketId];
+  return entry?.status !== 'approved';
+}
+
+/**
+ * A `denied` cache entry is a terminal decision distinct from "not yet
+ * decided" — both keep the ticket gated (isAwaitingApproval stays true,
+ * scheduling behaviour is unchanged; see doc/design-traceability-and-control-center.md
+ * §2.6 Plan A and .pb/design/shared-traceability-and-approval-protocol.md §4),
+ * but a denied ticket needs to be *visible* as "someone already said no" so
+ * it doesn't sit silently indistinguishable from "still pending" forever.
+ *
+ * @param {boolean} requiresApproval
+ * @param {string} ticketId
+ * @param {object} cache  from readApprovalsCache()
+ * @returns {boolean}
+ */
+function isApprovalDenied(requiresApproval, ticketId, cache) {
+  if (!requiresApproval) return false;
+  return cache[ticketId]?.status === 'denied';
+}
+
 /**
  * Given a flat ticket array, compute which tickets are blocked by unfinished deps.
  * Also detects dependency cycles via DFS and emits a warning to stderr.
@@ -197,6 +354,7 @@ function annotateBlocked(tickets) {
 }
 
 function listTickets() {
+  const approvalsCache = readApprovalsCache();
   // Collect tickets from all configured directories (supports multi-dir glob).
   const raw = [];
   for (const dir of ticketsDirs) {
@@ -208,8 +366,10 @@ function listTickets() {
       const lockedAt = fields.lockedAt ?? null;
       const bodyMatch = text.replace(/^---[\s\S]*?---\n/, '').match(/^#\s+(.+)/m);
       const title = bodyMatch ? bodyMatch[1].trim() : null;
+      const id = fields.id ?? name.replace(/\.md$/, '');
+      const requiresApproval = fields.requiresApproval === 'true';
       raw.push({
-        id: fields.id ?? name.replace(/\.md$/, ''),
+        id,
         status: fields.status ?? 'unknown',
         priority: Number.parseInt(fields.priority ?? '0', 10),
         assignee: fields.assignee ?? null,
@@ -217,6 +377,9 @@ function listTickets() {
         lockedAt,
         lockStale: isLockStale(lockedAt),
         deps: parseDeps(fields.deps ?? ''),
+        requiresApproval,
+        awaitingApproval: isAwaitingApproval(requiresApproval, id, approvalsCache),
+        approvalDenied: isApprovalDenied(requiresApproval, id, approvalsCache),
         // dir: the directory this ticket belongs to (useful for multi-dir setups)
         ticketDir: dir,
         path,
@@ -251,7 +414,7 @@ function isAccessible(ticket, assignee) {
  */
 function nextTicket(assignee = null) {
   return listTickets().find(
-    (ticket) => ticket.status === 'open' && !ticket.blocked && isAccessible(ticket, assignee),
+    (ticket) => ticket.status === 'open' && !ticket.blocked && !ticket.awaitingApproval && isAccessible(ticket, assignee),
   );
 }
 
@@ -362,30 +525,30 @@ Safety:
  * @param {{ dryRun?: boolean }} opts
  * @returns {number}
  */
-function runThinking({ dryRun = false } = {}) {
+function runThinking({ dryRun = false, engine = 'claude-code' } = {}) {
   const prompt = buildThinkingPrompt();
-  const claudeVersion = spawnSync('claude', ['--version'], { encoding: 'utf8' });
-  const versionText = (claudeVersion.stdout || claudeVersion.stderr || '').trim();
+  const traceId = generateTraceId();
+  const versionText = getEngineVersion(engine);
 
   appendAudit({
     event: dryRun ? 'thinking-dry-run' : 'thinking-start',
     command: 'claude -p <thinking-prompt>',
-    claudeVersion: versionText || null,
+    claudeVersion: versionText,
+    traceId,
+    engine,
+    workerId,
   });
 
   if (dryRun) {
     console.log('[dry-run] Would run thinking wheel: claude -p <thinking-prompt>');
+    console.log(`[dry-run] traceId: ${traceId}`);
     console.log('[dry-run] Thinking prompt:');
     console.log(prompt);
     return 0;
   }
 
   const startedAt = Date.now();
-  const result = spawnSync('claude', ['-p', prompt], {
-    cwd: rootDir,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const result = invokeEngine(engine, prompt, { traceId });
 
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
@@ -396,6 +559,9 @@ function runThinking({ dryRun = false } = {}) {
     durationMs: Date.now() - startedAt,
     stdoutPreview: result.stdout?.slice(0, 1000) ?? '',
     stderrPreview: result.stderr?.slice(0, 1000) ?? '',
+    traceId,
+    engine,
+    workerId,
   });
 
   return result.status ?? 1;
@@ -406,38 +572,38 @@ function appendAudit(event) {
   appendFileSync(auditLog, `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`);
 }
 
-function runClaude({ dryRun = false, assignee = null } = {}) {
+function runClaude({ dryRun = false, assignee = null, engine = 'claude-code' } = {}) {
   const allTickets = listTickets();
   const ticket = allTickets.find(
-    (t) => t.status === 'open' && !t.blocked && isAccessible(t, assignee),
+    (t) => t.status === 'open' && !t.blocked && !t.awaitingApproval && isAccessible(t, assignee),
   );
   const prompt = buildPrompt(ticket, allTickets);
-  const claudeVersion = spawnSync('claude', ['--version'], { encoding: 'utf8' });
-  const versionText = (claudeVersion.stdout || claudeVersion.stderr || '').trim();
+  const traceId = generateTraceId();
+  const versionText = getEngineVersion(engine);
 
   appendAudit({
     event: dryRun ? 'dry-run' : 'claude-start',
     command: 'claude -p <prompt>',
-    claudeVersion: versionText || null,
+    claudeVersion: versionText,
     assignee: assignee ?? null,
     ticketId: ticket?.id ?? null,
     selectedTicket: ticket?.relPath ?? null,
+    traceId,
+    engine,
+    workerId,
   });
 
   if (dryRun) {
     console.log('[dry-run] Would run: claude -p <prompt>');
     console.log(`[dry-run] Selected ticket: ${ticket?.relPath ?? 'none'}`);
+    console.log(`[dry-run] traceId: ${traceId}`);
     console.log('[dry-run] Prompt:');
     console.log(prompt);
     return 0;
   }
 
   const startedAt = Date.now();
-  const result = spawnSync('claude', ['-p', prompt], {
-    cwd: rootDir,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const result = invokeEngine(engine, prompt, { traceId });
 
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
@@ -451,6 +617,9 @@ function runClaude({ dryRun = false, assignee = null } = {}) {
     selectedTicket: ticket?.relPath ?? null,
     stdoutPreview: result.stdout?.slice(0, 1000) ?? '',
     stderrPreview: result.stderr?.slice(0, 1000) ?? '',
+    traceId,
+    engine,
+    workerId,
   });
 
   // ── Post-ticket skill-review hook ─────────────────────────────────────────
@@ -536,9 +705,15 @@ function printStatus(assignee = null, { compact = false, json = false } = {}) {
       (t) => t.status === 'open' && t.lockOwner && !t.lockStale,
     );
     const blockedCount = tickets.filter((t) => t.status === 'open' && t.blocked).length;
+    const awaitingApprovalCount = tickets.filter((t) => t.status === 'open' && t.awaitingApproval).length;
+    // deniedCount: subset of awaitingApprovalCount whose gate was explicitly
+    // denied (as opposed to simply not yet decided) — see isApprovalDenied().
+    const deniedCount = tickets.filter((t) => t.status === 'open' && t.approvalDenied).length;
     console.log(JSON.stringify({
       openCount: counts.open,
       blockedCount,
+      awaitingApprovalCount,
+      deniedCount,
       doneCount: counts.done,
       nextTicket: open[0]?.relPath ?? null,
       hasActiveLock,
@@ -558,7 +733,7 @@ function printStatus(assignee = null, { compact = false, json = false } = {}) {
     assignee: assignee ?? null,
     queue: base.queue,
     counts,
-    tickets: tickets.map(({ id, status, priority, assignee: ta, lockOwner, lockedAt, lockStale, deps, blocked, relPath, title }) => ({
+    tickets: tickets.map(({ id, status, priority, assignee: ta, lockOwner, lockedAt, lockStale, deps, blocked, requiresApproval, awaitingApproval, approvalDenied, relPath, title }) => ({
       id,
       status,
       priority,
@@ -568,6 +743,9 @@ function printStatus(assignee = null, { compact = false, json = false } = {}) {
       lockStale,
       deps,
       blocked,
+      requiresApproval,
+      awaitingApproval,
+      approvalDenied,
       title,
       path: relPath,
     })),
@@ -587,13 +765,16 @@ function printStatus(assignee = null, { compact = false, json = false } = {}) {
  */
 function buildGraph() {
   const tickets = listTickets();
-  const nodes = tickets.map(({ id, status, priority, blocked, cycle, deps, title }) => ({
+  const nodes = tickets.map(({ id, status, priority, blocked, cycle, deps, requiresApproval, awaitingApproval, approvalDenied, title }) => ({
     id,
     status,
     priority,
     blocked,
     cycle: cycle ?? false,
     deps,
+    requiresApproval,
+    awaitingApproval,
+    approvalDenied,
     title,
   }));
   const edges = [];
@@ -750,12 +931,17 @@ function createPlanTickets(spec, { dryRun = false, ticketsDir: dir, serial = fal
     const slug = rawSlug === 'task' ? `step-${i + 1}` : rawSlug;
     const deps = item.deps ?? (serial && prevId ? [prevId] : []);
     const depsLine = deps.length > 0 ? `deps: ${deps.join(', ')}\n` : '';
+    // requiresApproval (doc/design-traceability-and-control-center.md §2.6):
+    // a ticket-gate approval that the scheduler will not pick up until a
+    // human approves it (via StarWatch or a local cache entry). Only ever
+    // set explicitly by the plan spec — never inferred.
+    const requiresApprovalLine = item.requiresApproval === true ? 'requiresApproval: true\n' : '';
     const filename = `${id}-${slug}.md`;
     const path = `${dir}/${filename}`;
     const priority = item.priority ?? 40;
     const reqText = item.requirements ?? '';
     const fullId = `${id}-${slug}`;
-    const content = `---\nid: ${fullId}\nstatus: open\npriority: ${priority}\n${depsLine}---\n\n# ${item.title}\n\n## Requirements\n\n${reqText || '<!-- Describe what needs to be done. -->'}\n\n## Completion Evidence\n\nThis ticket is complete only if:\n\n- It is executed via \`./bin/ralph-loop.mjs once\` using Claude Code (\`claude -p <prompt>\`).\n- \`logs/ralph-loop.audit.jsonl\` has matching \`claude-start\` and \`claude-finish\` entries for this ticket.\n- \`claude-finish.exitCode\` is \`0\`.\n- \`npm test\` passes in this queue repository.\n`;
+    const content = `---\nid: ${fullId}\nstatus: open\npriority: ${priority}\n${depsLine}${requiresApprovalLine}---\n\n# ${item.title}\n\n## Requirements\n\n${reqText || '<!-- Describe what needs to be done. -->'}\n\n## Completion Evidence\n\nThis ticket is complete only if:\n\n- It is executed via \`./bin/ralph-loop.mjs once\` using Claude Code (\`claude -p <prompt>\`).\n- \`logs/ralph-loop.audit.jsonl\` has matching \`claude-start\` and \`claude-finish\` entries for this ticket.\n- \`claude-finish.exitCode\` is \`0\`.\n- \`npm test\` passes in this queue repository.\n`;
 
     if (dryRun) {
       console.log(`[dry-run] Would create: ${path}`);
@@ -850,6 +1036,25 @@ Environment variables:
   RALPH_SLEEP_SECONDS     Equivalent to --sleep=<seconds>
   RALPH_AUTO_THINK=1      Equivalent to --auto-think
   RALPH_TICKETS_DIR       Override the tickets directory (default: doc/tickets)
+  RALPH_WORKER_ID         Label recorded on every audit entry (default: hostname)
+
+Traceability (doc/design-traceability-and-control-center.md):
+  Every claude-start/claude-finish (and thinking-start/thinking-finish) audit
+  entry carries a unique traceId (ULID) and an engine name ("claude-code" is
+  the only engine today). The traceId is also derived into a W3C traceparent
+  value and passed to the claude subprocess via the TRACEPARENT env var, so
+  Claude Code's own OTel spans nest under it when telemetry is enabled.
+
+Approval gate (requiresApproval front-matter field):
+  A ticket with "requiresApproval: true" is skipped by the scheduler
+  (next-ticket / once / loop) until it is approved. Approval state is read
+  from a local, read-only JSON cache (never written by ralph-loop.mjs
+  itself) at .starwatch/approvals-cache.json, overridable via
+  STARWATCH_APPROVALS_CACHE. The optional bin/starwatch-reporter.mjs
+  populates this cache by polling a StarWatch server. No cache entry, or a
+  non-"approved" status, means the ticket stays skipped (fail-closed).
+  status --json exposes awaitingApprovalCount; the full status/graph output
+  exposes requiresApproval/awaitingApproval per ticket.
 
 Stale-lock policy:
   A lockOwner field older than 1 hour (lockedAt timestamp) is ignored and the

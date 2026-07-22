@@ -6,11 +6,12 @@
  * not the values — values vary as tickets are added/completed.
  *
  * Coverage:
- *   1. status --json has exactly 6 fields: openCount, doneCount, blockedCount,
- *      nextTicket, hasActiveLock, lastAuditEntry
+ *   1. status --json has exactly 8 fields: openCount, doneCount, blockedCount,
+ *      awaitingApprovalCount, deniedCount, nextTicket, hasActiveLock, lastAuditEntry
  *   2. graph (pretty) → valid JSON with nodes[] and edges[] arrays
  *   3. graph --compact → same JSON on a single line
- *   4. Each graph node has: id, status, priority, blocked, cycle, deps, title
+ *   4. Each graph node has: id, status, priority, blocked, cycle, deps,
+ *      requiresApproval, awaitingApproval, approvalDenied, title
  *   5. Each graph edge has: from, to
  *   6. All node IDs referenced in edges exist in the nodes array
  */
@@ -53,12 +54,12 @@ describe('dashboard-api: status --json', () => {
     assert.ok(out !== null && typeof out === 'object');
   });
 
-  it('has exactly 6 top-level fields', () => {
+  it('has exactly 8 top-level fields', () => {
     const out = getStatus();
     const keys = Object.keys(out).sort();
     assert.deepEqual(
       keys,
-      ['blockedCount', 'doneCount', 'hasActiveLock', 'lastAuditEntry', 'nextTicket', 'openCount'],
+      ['awaitingApprovalCount', 'blockedCount', 'deniedCount', 'doneCount', 'hasActiveLock', 'lastAuditEntry', 'nextTicket', 'openCount'],
       `unexpected keys: ${keys.join(', ')}`,
     );
   });
@@ -251,9 +252,9 @@ describe('dashboard-api: graph node shape', () => {
     }
   });
 
-  it('every node has exactly the 7 required fields', () => {
+  it('every node has exactly the 10 required fields', () => {
     const { nodes } = getGraph();
-    const required = ['blocked', 'cycle', 'deps', 'id', 'priority', 'status', 'title'];
+    const required = ['approvalDenied', 'awaitingApproval', 'blocked', 'cycle', 'deps', 'id', 'priority', 'requiresApproval', 'status', 'title'];
     for (const node of nodes) {
       const keys = Object.keys(node).sort();
       assert.deepEqual(

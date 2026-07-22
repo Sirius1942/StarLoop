@@ -201,6 +201,56 @@ The loop stops early if any ticket fails (exit code ≠ 0).
 
 ---
 
+## Running on Multiple Machines with StarWatch (Optional)
+
+If you run StarLoop on more than one machine, **StarWatch** (a separate,
+sibling project — see `doc/design-traceability-and-control-center.md` Part 2
+for the design, and StarWatch's own README for setup) lets every machine
+report its queue status and audit log to one place, and
+lets you approve sensitive tickets from a single browser tab regardless of
+which machine raised them. This is entirely optional — StarLoop works fully
+offline without it.
+
+**On the StarWatch machine** (run once, anywhere on your network):
+```sh
+node bin/starwatch-server.mjs --port=4173
+# same-machine only by default; to accept other machines on your LAN see
+# StarWatch's README for the --host/--admin-token requirement
+```
+
+**On each StarLoop worker:**
+```sh
+cp starloop.config.example.mjs starloop.config.mjs
+# edit starloop.config.mjs: starwatch: { url: 'http://<starwatch-host>:4173' }
+
+node bin/starwatch-reporter.mjs register
+node bin/starwatch-reporter.mjs sync
+```
+
+Run `sync` on a schedule (e.g. from the same cron/loop wrapper that calls
+`ralph-loop.mjs loop`) to keep status current and to pick up approval
+decisions.
+
+**Gating a ticket on human approval**, add to its front-matter:
+```yaml
+requiresApproval: true
+```
+The scheduler skips this ticket (leaving the rest of the queue running
+normally) until `sync` reports back an `approved` decision made through
+StarWatch's `/approvals` page. If StarWatch is never configured, a
+`requiresApproval: true` ticket stays skipped forever — this is a deliberate
+fail-closed default, not a bug.
+
+**If a ticket is denied** instead of approved, it also stays skipped (denying
+never auto-executes anything), but the denial is surfaced rather than looking
+like an ordinary pending approval: `status --json` reports it separately via
+`deniedCount`, and `starwatch-reporter.mjs sync` appends an `approval-denied`
+entry to `logs/ralph-loop.audit.jsonl` the first time it observes the
+decision. Revise or `skip` the ticket by hand once you see it denied — nothing
+retries it automatically.
+
+---
+
 ## Common Failure Modes
 
 **Exit code 1 — no ticket found**
