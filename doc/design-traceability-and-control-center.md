@@ -301,11 +301,12 @@ Phase 1 可以独立于其余部分立刻排成 StarLoop 的普通票据（走�
 
 | 文件 | 内容 |
 |---|---|
-| `lib/store.mjs` | 文件存储层：`workers.json`/`approvals.json`/`audit.jsonl`。`registerWorker`/`verifyWorkerToken`/`recordHeartbeat`/`createApproval`/`decideApproval` 等。审批 token 一次性，注册 token 每次重新注册即失效旧的。审计条目按 `workerId:traceId:event` 去重镜像 |
-| `lib/html.mjs` | 零依赖 HTML 渲染（`page()`/`approvalCard()`），风格对齐 StarLoop `bin/dashboard-static/` |
-| `lib/notify.mjs` | `renderApprovalEmail()`/`renderApprovalDigest()` — 生成可发送的 HTML 审批卡片，内嵌一次性批准/拒绝链接（§2.7）。不含 SMTP/webhook 发信客户端，留给部署时按需接入 |
-| `bin/starwatch-server.mjs` | HTTP API（`/api/v1/workers/register`、`/api/v1/workers/:id/heartbeat`、`/api/v1/approvals`、`/api/v1/approvals/:id`）+ 人类控制台（`/console`、`/approvals`，管理员表单批准/拒绝）。**安全边界（§2.8）落地**：非 loopback host 若未配置 `--admin-token`，直接拒绝启动 |
-| `tests/store.test.js`、`tests/server-api.test.js` | 31 个测试，含真实起服务器进程的端到端测试：register → heartbeat → 创建审批 → 心跳带回 pendingApprovals → 管理员/一次性链接两种决定路径 → 决定后心跳不再列出 → 重复决定返回 409 → 非 loopback 无 token 拒绝启动 / 有 token 允许 |
+| `server/lib/store.mjs` | 文件存储层：`workers.json`/`approvals.json`/`audit.jsonl`。`registerWorker`/`verifyWorkerToken`/`recordHeartbeat`/`createApproval`/`decideApproval` 等。审批 token 一次性，注册 token 每次重新注册即失效旧的。审计条目按 `workerId:traceId:event` 去重镜像 |
+| `server/lib/html.mjs` | 零依赖 HTML 渲染（`page()`/`approvalCard()`），风格对齐 StarLoop `bin/dashboard-static/` |
+| `server/lib/notify.mjs` | `renderApprovalEmail()`/`renderApprovalDigest()` — 生成可发送的 HTML 审批卡片，内嵌一次性批准/拒绝链接（§2.7）。不含 SMTP/webhook 发信客户端，留给部署时按需接入 |
+| `server/bin/starwatch-server.mjs` | HTTP API（`/api/v1/workers/register`、`/api/v1/workers/:id/heartbeat`、`/api/v1/approvals`、`/api/v1/approvals/:id`）+ Web UI（`/ui`，React+Vite，构建产物由本进程托管，见 StarRod `.pb/design/starwatch-frontend-backend-split.md`）+ 兼容重定向（`/console`→`/ui`、`/approvals`→`/ui/approvals`）。**安全边界（§2.8）落地**：非 loopback host 若未配置 `--admin-token`，直接拒绝启动 |
+| `web/` | Web UI 源码（React+Vite+TS，独立 workspace，构建到 `web/dist` 由 server 挂载） |
+| `server/tests/store.test.js`、`server/tests/server-api.test.js` | 41 个测试，含真实起服务器进程的端到端测试：register → heartbeat → 创建审批 → 心跳带回 pendingApprovals → JSON approvals list/decide → 决定后心跳不再列出 → 重复决定返回 409 → 非 loopback 无 token 拒绝启动 / 有 token 允许 → `/ui` shell 与 testid |
 | `README.md` | 使用说明、暴露到局域网的方法、HTTP API 表、配置项 |
 
 **StarLoop 侧（本仓库，新增）：**

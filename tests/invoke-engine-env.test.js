@@ -74,6 +74,19 @@ function makeEnvDumpingClaude(base, dumpPath) {
   return binDir;
 }
 
+function makeSleepingClaude(base) {
+  const binDir = join(base, 'sleeping-bin');
+  mkdirSync(binDir, { recursive: true });
+  const shimPath = join(binDir, 'claude');
+  writeFileSync(
+    shimPath,
+    '#!/bin/sh\nif [ "$1" != "-p" ]; then echo "fake-claude 0.0.0"; exit 0; fi\nsleep 5\n',
+    'utf8',
+  );
+  chmodSync(shimPath, 0o755);
+  return binDir;
+}
+
 let tmpBase;
 before(() => { tmpBase = mkdtempSync(join(tmpdir(), 'ralph-invoke-env-')); });
 after(() => { if (existsSync(tmpBase)) rmSync(tmpBase, { recursive: true, force: true }); });
@@ -95,6 +108,7 @@ describe('invokeEngine: TRACEPARENT / OTEL_RESOURCE_ATTRIBUTES propagation', () 
         RALPH_AUDIT_LOG: auditLog,
         RALPH_SKILLS_DIR: join(base, 'skills'),
         RALPH_WORKER_ID: 'env-test-worker',
+        RALPH_ENGINE: 'claude-code',
         PATH: `${fakeBinDir}:${process.env.PATH}`,
       },
     });
@@ -117,5 +131,33 @@ describe('invokeEngine: TRACEPARENT / OTEL_RESOURCE_ATTRIBUTES propagation', () 
     const start = entries.find((e) => e.event === 'claude-start');
     assert.ok(start?.traceId, 'expected a claude-start entry with a traceId');
     assert.match(dump.otel, new RegExp(`starloop\\.trace_id=${start.traceId}`));
+  });
+
+  it('times out a stuck engine and records a terminal audit event', () => {
+    const base = mkdtempSync(join(tmpBase, 'timeout-'));
+    const tDir = makeTicketsDir(base);
+    const auditLog = join(base, 'audit.jsonl');
+    const fakeBinDir = makeSleepingClaude(base);
+
+    const result = spawnSync('node', [cli, 'once'], {
+      encoding: 'utf8',
+      cwd: root,
+      timeout: 2000,
+      env: {
+        ...process.env,
+        RALPH_TICKETS_DIR: tDir,
+        RALPH_AUDIT_LOG: auditLog,
+        RALPH_ENGINE: 'claude-code',
+        RALPH_ENGINE_TIMEOUT_MS: '50',
+        PATH: `${fakeBinDir}:${process.env.PATH}`,
+      },
+    });
+
+    assert.equal(result.status, 1, `stderr: ${result.stderr}`);
+    const entries = readFileSync(auditLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    const finish = entries.find((entry) => entry.event === 'claude-finish');
+    assert.equal(finish?.exitCode, 1);
+    assert.equal(finish?.errorCode, 'ETIMEDOUT');
+    assert.equal(finish?.timedOut, true);
   });
 });

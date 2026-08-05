@@ -53,14 +53,24 @@ function makeTicketsDir(base) {
 }
 
 /**
- * Create a fake `claude` shim script that exits 0 (or with a given code).
- * Returns the directory containing the shim — prepend it to PATH.
+ * Create a fake `claude` shim script that exits 0 (or with a given code)
+ * for a `-p <prompt>` invocation. Any other invocation (notably `--version`,
+ * which resolveEngine()/isEngineAvailable() use to probe availability) always
+ * succeeds — otherwise an exitCode=1 shim makes claude-code look unavailable
+ * and ralph-loop.mjs falls through to the next engine in ENGINE_PREFERENCE,
+ * which can end up spawning a REAL installed CLI (codex/codebuddy) against
+ * this test's temp ticket. Returns the directory containing the shim —
+ * prepend it to PATH.
  */
 function makeFakeClaude(base, { exitCode = 0 } = {}) {
   const binDir = join(base, 'fake-bin');
   mkdirSync(binDir, { recursive: true });
   const shimPath = join(binDir, 'claude');
-  writeFileSync(shimPath, `#!/bin/sh\nexit ${exitCode}\n`, 'utf8');
+  writeFileSync(
+    shimPath,
+    `#!/bin/sh\nif [ "$1" != "-p" ]; then echo "fake-claude 0.0.0"; exit 0; fi\nexit ${exitCode}\n`,
+    'utf8',
+  );
   chmodSync(shimPath, 0o755);
   return binDir;
 }

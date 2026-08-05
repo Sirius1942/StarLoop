@@ -9,11 +9,14 @@
  *   validationEvidenceKeys, timestamp
  *
  * Usage:
- *   node bin/audit-board-summary.mjs [--last=<n>] [--ticket=<id>] [--json]
+ *   node bin/audit-board-summary.mjs [--last=<n>] [--ticket=<id>] [--json] [--instance-root=<path>]
  *
  * This command never writes files, pushes to remotes, or makes network requests.
  * It does not modify STARWHEEL_BOARD.md; board refresh scripts may pipe its
  * output there if they choose to do so.
+ *
+ * --instance-root=<p>  StarLoop instance root (default: STARLOOP_INSTANCE_ROOT /
+ *                      cwd). See .pb/design/starloop-framework-vs-instance.md.
  *
  * Pipeline reference (cron / board refresh):
  *   package -> gate -> evidence -> audit-board-summary -> STARWHEEL_BOARD.md
@@ -24,8 +27,23 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const rootDir = resolve(__dirname, '..');
-const auditLog = join(rootDir, 'logs', 'ralph-loop.audit.jsonl');
+/** Framework package root (StarLoop repo). Never treat this as a business instance. */
+const frameworkRoot = resolve(__dirname, '..');
+
+const earlyArgs = process.argv.slice(2);
+function earlyFlag(name) {
+  const prefix = `--${name}=`;
+  const hit = earlyArgs.find((a) => a.startsWith(prefix));
+  return hit ? hit.slice(prefix.length) : null;
+}
+
+/** Instance root — same rules as ralph-loop.mjs (framework vs instance). */
+const instanceRoot = resolve(
+  earlyFlag('instance-root')
+  ?? process.env.STARLOOP_INSTANCE_ROOT
+  ?? process.cwd(),
+);
+const auditLog = join(instanceRoot, 'logs', 'ralph-loop.audit.jsonl');
 
 // ── public helpers ─────────────────────────────────────────────────────────────
 
@@ -262,7 +280,7 @@ if (IS_MAIN) {
 
   if (entries.length === 0) {
     if (jsonMode) {
-      process.stdout.write(JSON.stringify({ rows: [], message: 'no audit entries found' }, null, 2) + '\n');
+      process.stdout.write(JSON.stringify({ schemaVersion: '1', rows: [], message: 'no audit entries found' }, null, 2) + '\n');
     } else {
       process.stdout.write('(no audit entries found)\n');
     }
@@ -282,7 +300,7 @@ if (IS_MAIN) {
   const rows = pairs.slice(0, last).map(buildBoardRow);
 
   if (jsonMode) {
-    process.stdout.write(JSON.stringify({ rows }, null, 2) + '\n');
+    process.stdout.write(JSON.stringify({ schemaVersion: '1', rows }, null, 2) + '\n');
   } else {
     process.stdout.write('[audit-board-summary] AI Agent Evidence Audit Summary\n\n');
     if (rows.length === 0) {

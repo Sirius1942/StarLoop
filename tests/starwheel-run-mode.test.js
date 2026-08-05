@@ -215,4 +215,12 @@ describe('starwheel-run-mode CLI', () => {
     const parsed = JSON.parse(result.stdout);
     assert.ok(!('command' in parsed), 'thinking JSON must not include command');
   });
+
+  it('--json includes schemaVersion "1"', () => {
+    const result = spawnSync('node', [cli, '--json'], { encoding: 'utf8', cwd: root });
+    assert.equal(result.status, 0, `stderr: ${result.stderr}`);
+    const parsed = JSON.parse(result.stdout);
+    assert.equal(parsed.schemaVersion, '1');
+  });
+
 });

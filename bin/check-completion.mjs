@@ -3,9 +3,13 @@
  * check-completion.mjs — check whether a ticket meets its completion requirements.
  *
  * Usage:
- *   node bin/check-completion.mjs <ticketId|ticketPath>
+ *   node bin/check-completion.mjs <ticketId|ticketPath> [--instance-root=<path>]
  *   node bin/check-completion.mjs 009
  *   node bin/check-completion.mjs doc/tickets/009-completion-checker-cli.md
+ *
+ * --instance-root=<p>  StarLoop instance root (default: STARLOOP_INSTANCE_ROOT /
+ *                      cwd, or RALPH_TICKETS_DIR/RALPH_AUDIT_LOG for direct
+ *                      path overrides). See .pb/design/starloop-framework-vs-instance.md.
  *
  * Exit codes:
  *   0 — all checks pass (PASS)
@@ -23,9 +27,24 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const rootDir = resolve(__dirname, '..');
-const ticketsDir = join(rootDir, 'doc', 'tickets');
-const defaultAuditLog = join(rootDir, 'logs', 'ralph-loop.audit.jsonl');
+/** Framework package root (StarLoop repo). Never treat this as a business instance. */
+const frameworkRoot = resolve(__dirname, '..');
+
+const earlyArgs = process.argv.slice(2);
+function earlyFlag(name) {
+  const prefix = `--${name}=`;
+  const hit = earlyArgs.find((a) => a.startsWith(prefix));
+  return hit ? hit.slice(prefix.length) : null;
+}
+
+/** Instance root — same rules as ralph-loop.mjs (framework vs instance). */
+const instanceRoot = resolve(
+  earlyFlag('instance-root')
+  ?? process.env.STARLOOP_INSTANCE_ROOT
+  ?? process.cwd(),
+);
+const ticketsDir = join(instanceRoot, 'doc', 'tickets');
+const defaultAuditLog = join(instanceRoot, 'logs', 'ralph-loop.audit.jsonl');
 
 /**
  * Resolve a ticketId or path string to a canonical ticket id (e.g. "009").

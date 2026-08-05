@@ -3,7 +3,7 @@
  * ticket-generator.mjs — create a new ticket file under doc/tickets/.
  *
  * Usage:
- *   node bin/ticket-generator.mjs --title="My feature" [--priority=5] [--requirements="text"] [--requires-approval] [--dry-run]
+ *   node bin/ticket-generator.mjs --title="My feature" [--priority=5] [--requirements="text"] [--requires-approval] [--dry-run] [--json]
  *
  * Options:
  *   --title=<text>        (required) ticket title
@@ -14,9 +14,17 @@
  *                         scheduler will pick it up — see
  *                         doc/design-traceability-and-control-center.md §2.6
  *   --dry-run             print the target path and content without writing
+ *   --json                emit a single-line JSON object instead of text
  *
  * Environment:
- *   RALPH_TICKETS_DIR   override the tickets directory (useful in tests)
+ *   RALPH_TICKETS_DIR       override the tickets directory (useful in tests)
+ *   STARLOOP_INSTANCE_ROOT  equivalent to --instance-root=<path>
+ *
+ * Options:
+ *   --instance-root=<p>  StarLoop instance root (default: STARLOOP_INSTANCE_ROOT /
+ *                        cwd). See .pb/design/starloop-framework-vs-instance.md —
+ *                        tickets default under <instance-root>/doc/tickets, not
+ *                        under this framework package's own directory.
  *
  * Exit codes:
  *   0 — success (or dry-run)
@@ -28,8 +36,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const rootDir = resolve(__dirname, '..');
-const defaultTicketsDir = join(rootDir, 'doc', 'tickets');
+/** Framework package root (StarLoop repo). Never treat this as a business instance. */
+const frameworkRoot = resolve(__dirname, '..');
 
 const args = process.argv.slice(2);
 
@@ -38,6 +46,14 @@ function parseFlag(name, fallback) {
   const hit = args.find((a) => a.startsWith(prefix));
   return hit ? hit.slice(prefix.length) : fallback;
 }
+
+/** Instance root — same rules as ralph-loop.mjs (framework vs instance). */
+const instanceRoot = resolve(
+  parseFlag('instance-root', null)
+  ?? process.env.STARLOOP_INSTANCE_ROOT
+  ?? process.cwd(),
+);
+const defaultTicketsDir = join(instanceRoot, 'doc', 'tickets');
 
 function hasFlag(name) {
   return args.includes(`--${name}`);
@@ -95,7 +111,7 @@ export function buildFilename(id, title) {
  * @returns {string}
  */
 export function buildTicketContent(id, title, priority, requirements, requiresApproval = false) {
-  const requirementsBody = requirements ?? '<!-- Describe what needs to be done. -->';
+  const requirementsBody = requirements ?? '<!-- 描述需要做什么。 -->';
   const requiresApprovalLine = requiresApproval === true ? 'requiresApproval: true\n' : '';
   return `---
 id: ${id}
@@ -105,18 +121,18 @@ ${requiresApprovalLine}---
 
 # ${title}
 
-## Requirements
+## 需求
 
 ${requirementsBody}
 
-## Completion Evidence
+## 完成证据
 
-This ticket is complete only if:
+只有满足以下条件，这张票才算完成：
 
-- It is executed via \`./bin/ralph-loop.mjs once\` using Claude Code (\`claude -p <prompt>\`).
-- \`logs/ralph-loop.audit.jsonl\` has matching \`claude-start\` and \`claude-finish\` entries for this ticket.
-- \`claude-finish.exitCode\` is \`0\`.
-- \`npm test\` passes in this queue repository.
+- 通过 \`./bin/ralph-loop.mjs once\` 使用 Claude Code（\`claude -p <prompt>\`）执行。
+- \`logs/ralph-loop.audit.jsonl\` 中有匹配的 \`claude-start\` 和 \`claude-finish\` 记录。
+- \`claude-finish.exitCode\` 为 \`0\`。
+- 本队列仓库的 \`npm test\` 通过。
 `;
 }
 
@@ -136,6 +152,7 @@ const priority = Number.parseInt(parseFlag('priority', '5'), 10);
 const requirements = parseFlag('requirements', undefined);
 const requiresApproval = hasFlag('requires-approval');
 const dryRun = hasFlag('dry-run');
+const jsonMode = hasFlag('json');
 
 const ticketsDir = process.env.RALPH_TICKETS_DIR ?? defaultTicketsDir;
 const id = nextTicketId(ticketsDir);
@@ -143,15 +160,23 @@ const filename = buildFilename(id, title);
 const targetPath = join(ticketsDir, filename);
 const content = buildTicketContent(id, title, priority, requirements, requiresApproval);
 
-console.log(`target: ${targetPath}`);
-
 if (dryRun) {
-  console.log('\n--- dry-run: file content ---\n');
-  process.stdout.write(content);
-  console.log('\n--- end ---');
+  if (jsonMode) {
+    console.log(JSON.stringify({ schemaVersion: '1', dryRun: true, target: targetPath, content }));
+  } else {
+    console.log(`target: ${targetPath}`);
+    console.log('\n--- dry-run: file content ---\n');
+    process.stdout.write(content);
+    console.log('\n--- end ---');
+  }
 } else {
   writeFileSync(targetPath, content, 'utf8');
-  console.log(`created: ${filename}`);
+  if (jsonMode) {
+    console.log(JSON.stringify({ schemaVersion: '1', dryRun: false, target: targetPath, filename }));
+  } else {
+    console.log(`target: ${targetPath}`);
+    console.log(`created: ${filename}`);
+  }
 }
 
 }

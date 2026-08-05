@@ -49,13 +49,20 @@ describe('ralph-loop status --json', () => {
     );
   });
 
-  it('has exactly the eight required fields', () => {
+  it('includes required status fields plus instance identity', () => {
     const status = getOutput();
     const keys = Object.keys(status).sort();
-    // deniedCount added alongside awaitingApprovalCount (T01-01): denied is a
-    // distinct terminal signal from "not yet decided" — see isApprovalDenied()
-    // in bin/ralph-loop.mjs and doc/starwheel-status-json-contract.md.
-    assert.deepEqual(keys, ['awaitingApprovalCount', 'blockedCount', 'deniedCount', 'doneCount', 'hasActiveLock', 'lastAuditEntry', 'nextTicket', 'openCount']);
+    // Core compact fields (T01-01) plus instanceRoot/frameworkRoot/queueName
+    // for framework-vs-instance (see .pb/design/starloop-framework-vs-instance.md).
+    for (const required of [
+      'awaitingApprovalCount', 'blockedCount', 'deniedCount', 'doneCount',
+      'hasActiveLock', 'lastAuditEntry', 'nextTicket', 'openCount',
+      'instanceRoot', 'frameworkRoot', 'queueName',
+    ]) {
+      assert.ok(keys.includes(required), `missing field: ${required}`);
+    }
+    assert.equal(typeof status.instanceRoot, 'string');
+    assert.equal(typeof status.frameworkRoot, 'string');
   });
 
   it('has awaitingApprovalCount as a number', () => {

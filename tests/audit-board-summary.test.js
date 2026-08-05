@@ -448,4 +448,22 @@ describe('audit-board-summary CLI', () => {
     assert.equal(result.status, 0);
     assert.doesNotThrow(() => JSON.parse(result.stdout));
   });
+
+  it('--json includes schemaVersion "1" with an empty rows array when filtered to no match', () => {
+    const result = spawnSync('node', [cli, '--json', '--ticket=__no-such-ticket-id__'], {
+      encoding: 'utf8',
+      cwd: root,
+    });
+    assert.equal(result.status, 0, `stderr: ${result.stderr}`);
+    const parsed = JSON.parse(result.stdout);
+    assert.equal(parsed.schemaVersion, '1');
+    assert.deepEqual(parsed.rows, []);
+  });
+
+  it('--json includes schemaVersion "1" with real entries', () => {
+    const result = spawnSync('node', [cli, '--json', '--last=5'], { encoding: 'utf8', cwd: root });
+    assert.equal(result.status, 0, `stderr: ${result.stderr}`);
+    const parsed = JSON.parse(result.stdout);
+    assert.equal(parsed.schemaVersion, '1');
+  });
 });

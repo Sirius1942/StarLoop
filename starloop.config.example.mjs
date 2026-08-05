@@ -1,25 +1,30 @@
 /**
- * starloop.config.example.mjs — StarLoop configuration template
+ * starloop.config.example.mjs — configuration for a StarLoop *instance*
  *
- * Copy this file to starloop.config.mjs and fill in your own values.
- * The config file is optional. All settings below can also be provided
- * via environment variables (which take precedence over the config file).
+ * StarLoop/ is the framework. Copy this file into your *instance* project root
+ * (not into the framework repo unless you are only hacking the framework itself):
  *
- * Usage:
- *   cp starloop.config.example.mjs starloop.config.mjs
- *   # Then edit starloop.config.mjs to match your workspace
+ *   cp /path/to/StarLoop/starloop.config.example.mjs ./starloop.config.mjs
+ *   node /path/to/StarLoop/bin/ralph-loop.mjs status
+ *
+ * See StarRod `.pb/design/starloop-framework-vs-instance.md`.
+ *
+ * The config file is optional. Environment variables take precedence where noted.
  */
 
 export default {
   /**
-   * Directory where ticket files (*.md) are stored.
-   * Tickets can live anywhere — a shared workspace, iCloud, a separate repo.
-   * StarLoop itself never needs to contain any ticket files.
+   * Optional display name for this instance (StarWatch queue label).
+   * Default: instance package.json "name" or instance directory basename.
+   */
+  queueName: null,
+
+  /**
+   * Directory where ticket files (*.md) are stored (relative to instance root
+   * unless absolute).
    *
    * Override: RALPH_TICKETS_DIR env var
-   * Default: <starloop-repo>/doc/tickets
-   *
-   * Example: '/Users/yourname/Library/Mobile Documents/com~apple~CloudDocs/方舟号/starloop-tickets'
+   * Default: <instance>/doc/tickets
    */
   ticketsDir: null,
 
@@ -88,6 +93,17 @@ export default {
    * Example: 'mac-mini-home'
    */
   workerId: null,
+
+  /**
+   * Execution engine for once/loop/thinking.
+   * - null / omitted: prefer `codex` if available, else `claude-code`, else `codebuddy`
+   * - 'codex': force Codex CLI (`codex exec --full-auto`)
+   * - 'claude-code': force Claude Code (`claude -p`)
+   * - 'codebuddy': force CodeBuddy Code (`codebuddy -p -y`)
+   *
+   * Override: RALPH_ENGINE env var or --engine=<name> CLI flag
+   */
+  engine: null,
 
   /**
    * StarWatch integration (doc/design-traceability-and-control-center.md

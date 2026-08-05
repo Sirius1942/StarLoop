@@ -152,4 +152,36 @@ describe('md-quality CLI', () => {
     });
     assert.ok(result.stdout.includes('issue(s) found'), `stdout: ${result.stdout}`);
   });
+
+  it('--json on a clean directory emits a single-line JSON object, exits 0', () => {
+    const cleanDir = join(TMP, 'cli-json-clean-dir');
+    mkdirSync(cleanDir, { recursive: true });
+    writeFileSync(join(cleanDir, 'good.md'), '# Good\n\nAll fine.\n');
+    const result = spawnSync('node', [join(root, 'bin', 'md-quality.mjs'), `--dir=${cleanDir}`, '--json'], {
+      encoding: 'utf8',
+      cwd: root,
+    });
+    assert.equal(result.status, 0, `expected 0, got ${result.status}: ${result.stderr}`);
+    const lines = result.stdout.trim().split('\n');
+    assert.equal(lines.length, 1, '--json output must be a single line');
+    const parsed = JSON.parse(lines[0]);
+    assert.equal(parsed.schemaVersion, '1');
+    assert.equal(parsed.pass, true);
+    assert.equal(parsed.totalIssues, 0);
+    assert.ok(Array.isArray(parsed.results));
+  });
+
+  it('--json on a directory with issues exits 1 and reports totalIssues', () => {
+    const failDir = join(TMP, 'cli-json-fail-dir');
+    mkdirSync(failDir, { recursive: true });
+    writeFileSync(join(failDir, 'bad.md'), '## No H1 here\n\nContent');
+    const result = spawnSync('node', [join(root, 'bin', 'md-quality.mjs'), `--dir=${failDir}`, '--json'], {
+      encoding: 'utf8',
+      cwd: root,
+    });
+    assert.equal(result.status, 1, `expected 1, got ${result.status}: ${result.stderr}`);
+    const parsed = JSON.parse(result.stdout.trim());
+    assert.equal(parsed.pass, false);
+    assert.ok(parsed.totalIssues > 0);
+  });
 });

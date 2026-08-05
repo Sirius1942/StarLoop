@@ -300,4 +300,65 @@ describe('skill-review', () => {
       assert.equal(existsSync(sDir), false, 'no skills dir created during dry-run');
     });
   });
+
+  // ── CLI: --json --dry-run emits a single-line schemaVersion'd object ───────
+
+  describe('CLI --json --dry-run', () => {
+    it('emits schemaVersion, ok, dryRun, ticketId, ticketPath, prompt', () => {
+      const dir    = makeDir('cli-json-dry');
+      const tDir   = join(dir, 'tickets');
+      const sDir   = join(dir, 'skills');
+      const logDir = join(dir, 'logs');
+      mkdirSync(tDir, { recursive: true });
+      mkdirSync(logDir, { recursive: true });
+      writeTicket(tDir, '001-json-demo.md', '---\nid: 001\nstatus: done\npriority: 5\n---\n# JSON Demo\n\nBody.\n');
+      const logPath = writeAuditLog(logDir, [
+        { at: 'T', event: 'claude-finish', ticketId: '001', exitCode: 0 },
+      ]);
+
+      const result = spawnSync(
+        'node',
+        [join(root, 'bin', 'skill-review.mjs'), '--dry-run', '--json', '--ticket-id=001'],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            RALPH_AUDIT_LOG: logPath,
+            RALPH_TICKETS_DIR: tDir,
+            RALPH_SKILLS_DIR: sDir,
+          },
+        },
+      );
+
+      assert.equal(result.status, 0, `CLI exited ${result.status}:\n${result.stderr}`);
+      const lines = result.stdout.trim().split('\n');
+      assert.equal(lines.length, 1, '--json output must be a single line');
+      const parsed = JSON.parse(lines[0]);
+      assert.equal(parsed.schemaVersion, '1');
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.dryRun, true);
+      assert.equal(parsed.ticketId, '001');
+      assert.ok(typeof parsed.prompt === 'string' && parsed.prompt.length > 0);
+      assert.equal(existsSync(sDir), false, 'no skills dir created during dry-run');
+    });
+
+    it('emits an error object when ticket is not found', () => {
+      const dir    = makeDir('cli-json-error');
+      const tDir   = join(dir, 'tickets');
+      mkdirSync(tDir, { recursive: true });
+      const logPath = writeAuditLog(dir, [{ event: 'claude-finish', ticketId: '999', exitCode: 0 }]);
+
+      const result = spawnSync(
+        'node',
+        [join(root, 'bin', 'skill-review.mjs'), '--dry-run', '--json', '--ticket-id=999'],
+        { encoding: 'utf8', env: { ...process.env, RALPH_AUDIT_LOG: logPath, RALPH_TICKETS_DIR: tDir } },
+      );
+
+      assert.equal(result.status, 1);
+      const parsed = JSON.parse(result.stdout.trim());
+      assert.equal(parsed.schemaVersion, '1');
+      assert.equal(parsed.ok, false);
+      assert.ok(typeof parsed.error === 'string' && parsed.error.length > 0);
+    });
+  });
 });

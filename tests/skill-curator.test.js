@@ -264,4 +264,46 @@ describe('skill-curator', () => {
       assert.ok(!existsSync(join(sDir, '.archive')), 'no .archive dir in dry-run');
     });
   });
+
+  // ── CLI: --json emits a single-line schemaVersion'd object ─────────────────
+
+  describe('CLI --json', () => {
+    it('--dry-run --json emits schemaVersion and wouldArchive, leaves files untouched', () => {
+      const sDir = makeDir('cli-json-dry');
+      seedSkills(sDir, [{ slug: 'json-stale', lastUsedAt: null }]);
+
+      const result = spawnSync(
+        'node',
+        [join(root, 'bin', 'skill-curator.mjs'), '--dry-run', '--stale-days=0', '--json'],
+        { encoding: 'utf8', env: { ...process.env, RALPH_SKILLS_DIR: sDir } },
+      );
+
+      assert.equal(result.status, 0, `CLI exited ${result.status}:\n${result.stderr}`);
+      const lines = result.stdout.trim().split('\n');
+      assert.equal(lines.length, 1, '--json output must be a single line');
+      const parsed = JSON.parse(lines[0]);
+      assert.equal(parsed.schemaVersion, '1');
+      assert.equal(parsed.dryRun, true);
+      assert.ok(parsed.wouldArchive.some((s) => s.slug === 'json-stale'));
+      assert.ok(existsSync(join(sDir, 'json-stale', 'SKILL.md')), 'dry-run must not move the skill');
+    });
+
+    it('--json (no dry-run) archives and reports the archived list', () => {
+      const sDir = makeDir('cli-json-archive');
+      seedSkills(sDir, [{ slug: 'json-archive-me', lastUsedAt: null }]);
+
+      const result = spawnSync(
+        'node',
+        [join(root, 'bin', 'skill-curator.mjs'), '--stale-days=0', '--json'],
+        { encoding: 'utf8', env: { ...process.env, RALPH_SKILLS_DIR: sDir } },
+      );
+
+      assert.equal(result.status, 0, `CLI exited ${result.status}:\n${result.stderr}`);
+      const parsed = JSON.parse(result.stdout.trim());
+      assert.equal(parsed.schemaVersion, '1');
+      assert.equal(parsed.dryRun, false);
+      assert.ok(parsed.archived.some((s) => s.slug === 'json-archive-me'));
+      assert.ok(!existsSync(join(sDir, 'json-archive-me')), 'skill must be moved out of active dir');
+    });
+  });
 });

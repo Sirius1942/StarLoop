@@ -2,11 +2,18 @@
 
 ## Project Overview
 
-StarLoop is an AI-driven task queue execution engine implementing the "dual-wheel architecture":
-- 🔭 **Thinking Wheel**: scans projects, builds strategy, generates task tickets
-- ⚙️ **Execution Wheel**: executes one ticket at a time by invoking `claude -p` via Claude Code
+**StarLoop is a framework** (harness / reference CLI), not a business loop instance.
+Concrete loops (devloop, testloop, …) are **independent projects** that call
+`bin/ralph-loop.mjs` with their own config/tickets/logs. See StarRod
+`.pb/design/starloop-framework-vs-instance.md`.
 
-Queue state is shared between wheels through `doc/tickets/` and `logs/ralph-loop.audit.jsonl`.
+Dual-wheel contract:
+- 🔭 **Thinking Wheel**: scans projects, builds strategy, generates task tickets
+- ⚙️ **Execution Wheel**: executes one ticket at a time by invoking an engine CLI
+  (prefer: `codex exec` → `claude -p` → `codebuddy -p -y`; override via
+  `config.engine` / `RALPH_ENGINE` / `--engine=`)
+
+Instance queue state: `<instance>/doc/tickets/` + `<instance>/logs/ralph-loop.audit.jsonl`.
 
 ## Project Structure
 

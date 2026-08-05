@@ -6,8 +6,10 @@
  * not the values — values vary as tickets are added/completed.
  *
  * Coverage:
- *   1. status --json has exactly 8 fields: openCount, doneCount, blockedCount,
- *      awaitingApprovalCount, deniedCount, nextTicket, hasActiveLock, lastAuditEntry
+ *   1. status --json includes: openCount, doneCount, blockedCount,
+ *      awaitingApprovalCount, deniedCount, nextTicket, hasActiveLock,
+ *      lastAuditEntry, plus instanceRoot/frameworkRoot/queueName (see
+ *      .pb/design/starloop-framework-vs-instance.md)
  *   2. graph (pretty) → valid JSON with nodes[] and edges[] arrays
  *   3. graph --compact → same JSON on a single line
  *   4. Each graph node has: id, status, priority, blocked, cycle, deps,
@@ -54,14 +56,21 @@ describe('dashboard-api: status --json', () => {
     assert.ok(out !== null && typeof out === 'object');
   });
 
-  it('has exactly 8 top-level fields', () => {
+  it('includes required status fields plus instance identity', () => {
+    // Mirrors tests/status-json-flag.test.js — status --json also carries
+    // instanceRoot/frameworkRoot/queueName (framework vs instance, see
+    // .pb/design/starloop-framework-vs-instance.md). Checking for presence
+    // rather than an exact set keeps this test aligned with that one instead
+    // of drifting whenever a new identity field is added there.
     const out = getStatus();
     const keys = Object.keys(out).sort();
-    assert.deepEqual(
-      keys,
-      ['awaitingApprovalCount', 'blockedCount', 'deniedCount', 'doneCount', 'hasActiveLock', 'lastAuditEntry', 'nextTicket', 'openCount'],
-      `unexpected keys: ${keys.join(', ')}`,
-    );
+    for (const required of [
+      'awaitingApprovalCount', 'blockedCount', 'deniedCount', 'doneCount',
+      'hasActiveLock', 'lastAuditEntry', 'nextTicket', 'openCount',
+      'instanceRoot', 'frameworkRoot', 'queueName',
+    ]) {
+      assert.ok(keys.includes(required), `missing field: ${required}`);
+    }
   });
 
   it('openCount is a non-negative integer', () => {

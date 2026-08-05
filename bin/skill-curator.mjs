@@ -6,11 +6,16 @@
  * --stale-days), and moves them to skills/.archive/. Never deletes files.
  *
  * Usage:
- *   node bin/skill-curator.mjs [--dry-run] [--stale-days=30]
+ *   node bin/skill-curator.mjs [--dry-run] [--stale-days=30] [--json] [--instance-root=<path>]
  *
  * Options:
- *   --dry-run          List stale skills without moving anything.
- *   --stale-days=N     Days before a skill is considered stale (default 30).
+ *   --dry-run            List stale skills without moving anything.
+ *   --stale-days=N       Days before a skill is considered stale (default 30).
+ *   --json               Emit a single-line JSON object instead of text.
+ *   --instance-root=<p>  StarLoop instance root (default: STARLOOP_INSTANCE_ROOT /
+ *                        cwd). See .pb/design/starloop-framework-vs-instance.md —
+ *                        skills default under <instance-root>/skills, not under
+ *                        this framework package's own directory.
  *
  * Staleness rule:
  *   - Read last_used_at from YAML front-matter of each SKILL.md.
@@ -31,8 +36,23 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const rootDir   = resolve(__dirname, '..');
-const skillsDir = join(rootDir, 'skills');
+/** Framework package root (StarLoop repo). Never treat this as a business instance. */
+const frameworkRoot = resolve(__dirname, '..');
+
+const earlyArgs = process.argv.slice(2);
+function earlyFlag(name) {
+  const prefix = `--${name}=`;
+  const hit = earlyArgs.find((a) => a.startsWith(prefix));
+  return hit ? hit.slice(prefix.length) : null;
+}
+
+/** Instance root — same rules as ralph-loop.mjs (framework vs instance). */
+const instanceRoot = resolve(
+  earlyFlag('instance-root')
+  ?? process.env.STARLOOP_INSTANCE_ROOT
+  ?? process.cwd(),
+);
+const skillsDir = join(instanceRoot, 'skills');
 
 const STALE_DEFAULT_DAYS = 30;
 const MS_PER_DAY         = 24 * 60 * 60 * 1000;
@@ -118,37 +138,58 @@ export function archiveSkill(slug, sDir = skillsDir) {
 /**
  * Run the curator pipeline.
  *
- * @param {{ dryRun?: boolean, staleDays?: number, sDir?: string }} opts
+ * @param {{ dryRun?: boolean, staleDays?: number, sDir?: string, jsonMode?: boolean }} opts
  * @returns {number}  exit code
  */
 export function runCurator({
   dryRun    = false,
   staleDays = STALE_DEFAULT_DAYS,
   sDir      = skillsDir,
+  jsonMode  = false,
 } = {}) {
   const skills = listSkills(sDir);
   const stale  = findStaleSkills(skills, staleDays);
 
-  if (stale.length === 0) {
-    console.log('[skill-curator] No stale skills found.');
-    return 0;
-  }
+  const staleInfo = stale.map(({ slug, lastUsedAt }) => ({
+    slug,
+    lastUsedAt: lastUsedAt ? lastUsedAt.toISOString() : null,
+  }));
 
-  if (dryRun) {
-    console.log(`[skill-curator] --dry-run: ${stale.length} skill(s) would be archived:`);
-    for (const { slug, lastUsedAt } of stale) {
-      const age = lastUsedAt ? `last used ${lastUsedAt.toISOString()}` : 'never used';
-      console.log(`  • ${slug}  (${age})`);
+  if (stale.length === 0) {
+    if (jsonMode) {
+      console.log(JSON.stringify({ schemaVersion: '1', dryRun, archived: [], message: 'no stale skills found' }));
+    } else {
+      console.log('[skill-curator] No stale skills found.');
     }
     return 0;
   }
 
-  for (const { slug, lastUsedAt } of stale) {
-    archiveSkill(slug, sDir);
-    const age = lastUsedAt ? `last used ${lastUsedAt.toISOString()}` : 'never used';
-    console.log(`[skill-curator] Archived: ${slug}  (${age})`);
+  if (dryRun) {
+    if (jsonMode) {
+      console.log(JSON.stringify({ schemaVersion: '1', dryRun: true, wouldArchive: staleInfo }));
+    } else {
+      console.log(`[skill-curator] --dry-run: ${stale.length} skill(s) would be archived:`);
+      for (const { slug, lastUsedAt } of stale) {
+        const age = lastUsedAt ? `last used ${lastUsedAt.toISOString()}` : 'never used';
+        console.log(`  • ${slug}  (${age})`);
+      }
+    }
+    return 0;
   }
-  console.log(`[skill-curator] Done. ${stale.length} skill(s) archived → ${join(sDir, '.archive')}`);
+
+  for (const { slug } of stale) {
+    archiveSkill(slug, sDir);
+  }
+
+  if (jsonMode) {
+    console.log(JSON.stringify({ schemaVersion: '1', dryRun: false, archived: staleInfo, archiveDir: join(sDir, '.archive') }));
+  } else {
+    for (const { slug, lastUsedAt } of stale) {
+      const age = lastUsedAt ? `last used ${lastUsedAt.toISOString()}` : 'never used';
+      console.log(`[skill-curator] Archived: ${slug}  (${age})`);
+    }
+    console.log(`[skill-curator] Done. ${stale.length} skill(s) archived → ${join(sDir, '.archive')}`);
+  }
   return 0;
 }
 
@@ -158,9 +199,10 @@ const isMain = process.argv[1]
   && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
 
 if (isMain) {
-  const args    = process.argv.slice(2);
-  const dryRun  = args.includes('--dry-run');
-  const dayFlag = args.find((a) => a.startsWith('--stale-days='));
+  const args     = process.argv.slice(2);
+  const dryRun   = args.includes('--dry-run');
+  const jsonMode = args.includes('--json');
+  const dayFlag  = args.find((a) => a.startsWith('--stale-days='));
   const staleDays = dayFlag
     ? parseInt(dayFlag.split('=')[1], 10)
     : STALE_DEFAULT_DAYS;
@@ -168,5 +210,5 @@ if (isMain) {
     ? resolve(process.env.RALPH_SKILLS_DIR)
     : skillsDir;
 
-  process.exit(runCurator({ dryRun, staleDays, sDir }));
+  process.exit(runCurator({ dryRun, staleDays, sDir, jsonMode }));
 }

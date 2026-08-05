@@ -7,16 +7,23 @@
  * that a reusable skill can be extracted.
  *
  * Usage:
- *   node bin/skill-review.mjs [--ticket-id=<id>] [--dry-run]
+ *   node bin/skill-review.mjs [--ticket-id=<id>] [--dry-run] [--json] [--instance-root=<path>]
  *
  * Options:
- *   --ticket-id=<id>   Review a specific ticket by id (e.g. 001-add-skills…).
- *                      Defaults to the ticketId in the most recent audit entry.
- *   --dry-run          Print the Claude prompt without invoking Claude Code.
+ *   --ticket-id=<id>      Review a specific ticket by id (e.g. 001-add-skills…).
+ *                         Defaults to the ticketId in the most recent audit entry.
+ *   --dry-run             Print the Claude prompt without invoking Claude Code.
+ *   --json                Emit a single-line JSON result object instead of text.
+ *   --instance-root=<p>   StarLoop instance root (default: STARLOOP_INSTANCE_ROOT /
+ *                         cwd). See .pb/design/starloop-framework-vs-instance.md —
+ *                         this hook runs after every successful `ralph-loop.mjs once`,
+ *                         so it must resolve tickets/audit/skills from the same
+ *                         instance root as the run that triggered it, not from this
+ *                         framework package's own directory.
  *
  * Output:
  *   If Claude decides to extract a skill, writes:
- *     skills/<slug>/SKILL.md   (agentskills.io format)
+ *     <instance-root>/skills/<slug>/SKILL.md   (agentskills.io format)
  *
  * Exit codes:
  *   0 — success (or dry-run)
@@ -28,10 +35,29 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const rootDir = resolve(__dirname, '..');
-const auditLog = join(rootDir, 'logs', 'ralph-loop.audit.jsonl');
-const ticketsDir = join(rootDir, 'doc', 'tickets');
-const skillsDir = join(rootDir, 'skills');
+/** Framework package root (StarLoop repo). Never treat this as a business instance. */
+const frameworkRoot = resolve(__dirname, '..');
+
+function earlyFlag(name) {
+  const prefix = `--${name}=`;
+  for (const arg of process.argv.slice(2)) {
+    if (arg.startsWith(prefix)) return arg.slice(prefix.length);
+  }
+  return null;
+}
+
+/** Instance root — same rules as ralph-loop.mjs (framework vs instance). */
+const instanceRoot = resolve(
+  earlyFlag('instance-root')
+  ?? process.env.STARLOOP_INSTANCE_ROOT
+  ?? process.cwd(),
+);
+
+// Back-compat alias — kept so the rest of this file reads the same as before.
+const rootDir = instanceRoot;
+const auditLog = join(instanceRoot, 'logs', 'ralph-loop.audit.jsonl');
+const ticketsDir = join(instanceRoot, 'doc', 'tickets');
+const skillsDir = join(instanceRoot, 'skills');
 
 const args = process.argv.slice(2);
 
@@ -201,7 +227,7 @@ If no skill should be extracted:
 /**
  * Run the skill-review pipeline.
  *
- * @param {{ dryRun?: boolean, ticketId?: string|null, logPath?: string, tDir?: string, sDir?: string }} opts
+ * @param {{ dryRun?: boolean, ticketId?: string|null, logPath?: string, tDir?: string, sDir?: string, jsonMode?: boolean }} opts
  * @returns {number}  exit code
  */
 export function runSkillReview({
@@ -210,13 +236,22 @@ export function runSkillReview({
   logPath = auditLog,
   tDir = ticketsDir,
   sDir = skillsDir,
+  jsonMode = false,
 } = {}) {
+  function emitError(message) {
+    if (jsonMode) {
+      console.log(JSON.stringify({ schemaVersion: '1', ok: false, error: message }));
+    } else {
+      console.error(`[skill-review] ${message}`);
+    }
+  }
+
   // 1. Resolve ticket id
   let ticketId = overrideTicketId;
   if (!ticketId) {
     const entry = lastAuditEntry(['claude-finish'], logPath);
     if (!entry || !entry.ticketId) {
-      console.error('[skill-review] No ticketId found in audit log. Pass --ticket-id=<id>.');
+      emitError('No ticketId found in audit log. Pass --ticket-id=<id>.');
       return 1;
     }
     ticketId = entry.ticketId;
@@ -229,7 +264,7 @@ export function runSkillReview({
   const ticketPath = findTicketFile(numericPrefix, tDir)
     ?? findTicketFile(ticketId, tDir);
   if (!ticketPath) {
-    console.error(`[skill-review] Ticket "${ticketId}" not found in ${tDir}`);
+    emitError(`Ticket "${ticketId}" not found in ${tDir}`);
     return 1;
   }
 
@@ -240,10 +275,21 @@ export function runSkillReview({
   const prompt = buildSkillReviewPrompt({ ticketId, ticketBody, auditEntry });
 
   if (dryRun) {
-    console.log('[dry-run] Would invoke: claude -p <skill-review-prompt>');
-    console.log('[dry-run] Ticket file:', ticketPath);
-    console.log('[dry-run] Prompt:\n');
-    console.log(prompt);
+    if (jsonMode) {
+      console.log(JSON.stringify({
+        schemaVersion: '1',
+        ok: true,
+        dryRun: true,
+        ticketId,
+        ticketPath,
+        prompt,
+      }));
+    } else {
+      console.log('[dry-run] Would invoke: claude -p <skill-review-prompt>');
+      console.log('[dry-run] Ticket file:', ticketPath);
+      console.log('[dry-run] Prompt:\n');
+      console.log(prompt);
+    }
     return 0;
   }
 
@@ -254,10 +300,10 @@ export function runSkillReview({
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
-  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.stderr && !jsonMode) process.stderr.write(result.stderr);
 
   if (result.status !== 0) {
-    console.error(`[skill-review] Claude exited with code ${result.status}`);
+    emitError(`Claude exited with code ${result.status}`);
     return result.status ?? 1;
   }
 
@@ -270,13 +316,17 @@ export function runSkillReview({
       .replace(/\n?```$/, '');
     parsed = JSON.parse(raw);
   } catch (err) {
-    console.error('[skill-review] Failed to parse Claude JSON response:', err.message);
-    console.error('[skill-review] Raw output:', result.stdout?.slice(0, 500));
+    emitError(`Failed to parse Claude JSON response: ${err.message}`);
+    if (!jsonMode) console.error('[skill-review] Raw output:', result.stdout?.slice(0, 500));
     return 1;
   }
 
   if (!parsed.extract) {
-    console.log(`[skill-review] No skill extracted. Reason: ${parsed.reason ?? '(none)'}`);
+    if (jsonMode) {
+      console.log(JSON.stringify({ schemaVersion: '1', ok: true, extracted: false, reason: parsed.reason ?? null }));
+    } else {
+      console.log(`[skill-review] No skill extracted. Reason: ${parsed.reason ?? '(none)'}`);
+    }
     return 0;
   }
 
@@ -299,7 +349,11 @@ export function runSkillReview({
   );
 
   writeFileSync(skillFile, content, 'utf8');
-  console.log(`[skill-review] Skill extracted → ${skillFile}`);
+  if (jsonMode) {
+    console.log(JSON.stringify({ schemaVersion: '1', ok: true, extracted: true, skillFile }));
+  } else {
+    console.log(`[skill-review] Skill extracted → ${skillFile}`);
+  }
   return 0;
 }
 
@@ -310,10 +364,11 @@ const isMain = process.argv[1]
 
 if (isMain) {
   const dryRun   = hasFlag('dry-run');
+  const jsonMode = hasFlag('json');
   const ticketId = parseFlag('ticket-id', null);
   // Allow test harness to override paths via env vars
   const logPath  = process.env.RALPH_AUDIT_LOG  || auditLog;
   const tDir     = process.env.RALPH_TICKETS_DIR || ticketsDir;
   const sDir     = process.env.RALPH_SKILLS_DIR  || skillsDir;
-  process.exit(runSkillReview({ dryRun, ticketId, logPath, tDir, sDir }));
+  process.exit(runSkillReview({ dryRun, ticketId, logPath, tDir, sDir, jsonMode }));
 }

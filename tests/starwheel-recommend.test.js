@@ -37,8 +37,8 @@ describe('suggestTicket', () => {
       warnings: ['no package manifest'],
     });
     assert.ok(
-      /manifest|package/i.test(ticket),
-      `expected manifest/package in "${ticket}"`,
+      /manifest|package|清单/i.test(ticket),
+      `expected manifest/package/清单 in "${ticket}"`,
     );
   });
 
@@ -59,7 +59,7 @@ describe('suggestTicket', () => {
       signals: ['has README', 'has CLAUDE.md', 'has package.json', 'git working tree is clean'],
       warnings: [],
     });
-    assert.ok(/test/i.test(ticket), `expected "test" in "${ticket}"`);
+    assert.ok(/test|测试/i.test(ticket), `expected "test"/测试 in "${ticket}"`);
   });
 
   it('suggests quality audit for fully-equipped projects', () => {
@@ -70,8 +70,8 @@ describe('suggestTicket', () => {
       warnings: [],
     });
     assert.ok(
-      /audit|quality|improve/i.test(ticket),
-      `expected audit/quality/improve in "${ticket}"`,
+      /audit|quality|improve|审计|改进|质量/i.test(ticket),
+      `expected audit/quality/improve/审计/改进/质量 in "${ticket}"`,
     );
   });
 

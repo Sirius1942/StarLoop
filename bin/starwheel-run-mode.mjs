@@ -12,16 +12,21 @@
  *              open ticket exists.
  *
  * Usage:
- *   node bin/starwheel-run-mode.mjs [thinking|execution|auto] [--dry-run] [--json]
+ *   node bin/starwheel-run-mode.mjs [thinking|execution|auto] [--dry-run] [--json] [--instance-root=<path>]
  *
  * Options:
- *   --dry-run   In execution mode, print the ralph-loop command instead of
- *               running it.  Has no effect in thinking mode.
- *   --json      Emit a JSON object instead of human-readable text.
+ *   --dry-run             In execution mode, print the ralph-loop command instead of
+ *                         running it.  Has no effect in thinking mode.
+ *   --json                Emit a JSON object instead of human-readable text.
+ *   --instance-root=<p>   StarLoop instance root (default: STARLOOP_INSTANCE_ROOT /
+ *                         cwd). See .pb/design/starloop-framework-vs-instance.md —
+ *                         tickets/audit are read from the instance root; only the
+ *                         ralph-loop.mjs script path itself comes from this
+ *                         framework package's own directory.
  *
  * Reads (all local, no network):
- *   - doc/tickets/*.md            → queue state
- *   - logs/ralph-loop.audit.jsonl → last execution evidence
+ *   - <instance-root>/doc/tickets/*.md            → queue state
+ *   - <instance-root>/logs/ralph-loop.audit.jsonl → last execution evidence
  *
  * Exits 0 on success, 1 on error.
  */
@@ -32,7 +37,8 @@ import { join, resolve, relative, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const rootDir   = resolve(__dirname, '..');
+/** Framework package root (StarLoop repo) — where bin/ralph-loop.mjs lives. */
+const frameworkRoot = resolve(__dirname, '..');
 
 // ── argument parsing ─────────────────────────────────────────────────────────
 
@@ -40,6 +46,19 @@ const cliArgs  = process.argv.slice(2);
 const rawMode  = cliArgs.find((a) => ['thinking', 'execution', 'auto'].includes(a)) ?? 'auto';
 const jsonMode = cliArgs.includes('--json');
 const dryRun   = cliArgs.includes('--dry-run');
+
+function earlyFlag(name) {
+  const prefix = `--${name}=`;
+  const hit = cliArgs.find((a) => a.startsWith(prefix));
+  return hit ? hit.slice(prefix.length) : null;
+}
+
+/** Instance root — same rules as ralph-loop.mjs (framework vs instance). */
+const instanceRoot = resolve(
+  earlyFlag('instance-root')
+  ?? process.env.STARLOOP_INSTANCE_ROOT
+  ?? process.cwd(),
+);
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -57,9 +76,9 @@ function parseFrontMatter(text) {
   return fields;
 }
 
-/** Load and summarise all tickets from doc/tickets/. */
+/** Load and summarise all tickets from <instance-root>/doc/tickets/. */
 function loadQueue() {
-  const ticketsDir = join(rootDir, 'doc', 'tickets');
+  const ticketsDir = join(instanceRoot, 'doc', 'tickets');
   if (!existsSync(ticketsDir)) return [];
   return readdirSync(ticketsDir)
     .filter((n) => n.endsWith('.md'))
@@ -71,7 +90,7 @@ function loadQueue() {
         id:       fm.id       ?? name.replace(/\.md$/, ''),
         status:   fm.status   ?? 'unknown',
         priority: Number.parseInt(fm.priority ?? '0', 10),
-        relPath:  relative(rootDir, path),
+        relPath:  relative(instanceRoot, path),
       };
     })
     .sort((a, b) => b.priority - a.priority || a.relPath.localeCompare(b.relPath));
@@ -142,15 +161,18 @@ export function buildExecutionReport(tickets, { dryRun: dry = false } = {}) {
   const open      = tickets.filter((t) => t.status === 'open');
   const nextTicket = open[0]?.relPath ?? null;
 
-  const ralphPath = join(rootDir, 'bin', 'ralph-loop.mjs');
+  const ralphPath = join(frameworkRoot, 'bin', 'ralph-loop.mjs');
   const baseCmd   = `node ${relative(process.cwd(), ralphPath)} once`;
   const command   = dry ? `${baseCmd} --dry-run` : baseCmd;
 
   let dryRunOutput = null;
 
   if (dry && nextTicket) {
-    const result = spawnSync('node', [ralphPath, 'once', '--dry-run'], {
-      cwd: rootDir,
+    // Run ralph-loop against THIS instance, not the framework package —
+    // explicit --instance-root, cwd set to instanceRoot (see
+    // .pb/design/starloop-framework-vs-instance.md).
+    const result = spawnSync('node', [ralphPath, 'once', '--dry-run', `--instance-root=${instanceRoot}`], {
+      cwd: instanceRoot,
       encoding: 'utf8',
     });
     dryRunOutput = result.stdout || result.stderr || '';
@@ -174,6 +196,7 @@ if (isMain) {
   }
 
   const output = {
+    schemaVersion: '1',
     resolvedMode: effectiveMode,
     requestedMode: rawMode,
     ...report,

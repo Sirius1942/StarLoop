@@ -3,7 +3,7 @@
  * md-quality.mjs — scan a Markdown directory and report quality findings.
  *
  * Usage:
- *   node bin/md-quality.mjs [--dir=<path>] [--line-limit=<n>]
+ *   node bin/md-quality.mjs [--dir=<path>] [--line-limit=<n>] [--json]
  *
  * Checks performed (per file):
  *   - File is readable UTF-8
@@ -12,6 +12,9 @@
  *   - No duplicate H1 titles across files
  *   - No lines exceeding --line-limit characters (default 200)
  *   - File ends with a trailing newline
+ *
+ * --json emits a single-line JSON object:
+ *   { schemaVersion, results: [{file, issues}], duplicates, totalIssues, pass }
  *
  * Exits 0 if all files pass, 1 if any finding is reported.
  */
@@ -121,6 +124,7 @@ if (isMain) {
   const cliArgs  = process.argv.slice(2);
   const flagDir  = cliArgs.find((a) => a.startsWith('--dir='));
   const flagLim  = cliArgs.find((a) => a.startsWith('--line-limit='));
+  const jsonMode = cliArgs.includes('--json');
   const targetDir = resolve(flagDir ? flagDir.slice('--dir='.length) : process.cwd());
   const lineLimit = flagLim
     ? Number.parseInt(flagLim.slice('--line-limit='.length), 10)
@@ -129,11 +133,29 @@ if (isMain) {
   const { results, duplicates, error } = checkDirectory(targetDir, lineLimit);
 
   if (error) {
-    console.error(`[md-quality] ERROR: ${error}`);
+    if (jsonMode) {
+      console.log(JSON.stringify({ schemaVersion: '1', error }));
+    } else {
+      console.error(`[md-quality] ERROR: ${error}`);
+    }
     process.exit(1);
   }
 
   let totalIssues = 0;
+  for (const { issues } of results) totalIssues += issues.length;
+  totalIssues += duplicates.length;
+  const pass = totalIssues === 0;
+
+  if (jsonMode) {
+    console.log(JSON.stringify({
+      schemaVersion: '1',
+      results,
+      duplicates,
+      totalIssues,
+      pass,
+    }));
+    process.exit(pass ? 0 : 1);
+  }
 
   for (const { file, issues } of results) {
     if (issues.length > 0) {
@@ -141,7 +163,6 @@ if (isMain) {
       for (const issue of issues) {
         console.log(`      - ${issue}`);
       }
-      totalIssues += issues.length;
     } else {
       console.log(`PASS  ${file}`);
     }
@@ -149,13 +170,12 @@ if (isMain) {
 
   for (const dup of duplicates) {
     console.log(`FAIL  [cross-file] ${dup}`);
-    totalIssues++;
   }
 
   const fileCount = results.length;
   console.log(`\nScanned ${fileCount} file(s), ${totalIssues} issue(s) found.`);
 
-  if (totalIssues === 0) {
+  if (pass) {
     console.log('Result: PASS');
     process.exit(0);
   } else {

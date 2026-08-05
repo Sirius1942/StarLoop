@@ -75,6 +75,8 @@ Create a clear README.md for the project.
 
 You can edit the ticket freely — add more context, change priority, add a `## Completion Evidence` section explaining how Claude should verify success.
 
+**Ticket language convention**: new tickets default to Chinese for the title and requirements body — `bin/ticket-generator.mjs`'s built-in section headings are `## 需求` / `## 完成证据`, and `bin/starwheel-recommend.mjs`'s auto-suggested titles are in Chinese too. This example uses English only to keep the walkthrough readable for this guide; existing English tickets are not required to be rewritten.
+
 ---
 
 ## Step 4 — Check Queue Status
@@ -213,7 +215,8 @@ offline without it.
 
 **On the StarWatch machine** (run once, anywhere on your network):
 ```sh
-node bin/starwatch-server.mjs --port=4173
+npm start --prefix path/to/StarWatch
+# or directly: node path/to/StarWatch/server/bin/starwatch-server.mjs --port=4173
 # same-machine only by default; to accept other machines on your LAN see
 # StarWatch's README for the --host/--admin-token requirement
 ```

@@ -121,12 +121,12 @@ describe('ticket-generator', () => {
     it('uses custom requirements text when provided', () => {
       const content = buildTicketContent('013', 'Custom Req', 5, 'Do the thing right.');
       assert.ok(content.includes('Do the thing right.'), 'custom requirements body present');
-      assert.ok(!content.includes('<!-- Describe what needs to be done. -->'), 'placeholder absent');
+      assert.ok(!content.includes('<!-- 描述需要做什么。 -->'), 'placeholder absent');
     });
 
     it('preserves default placeholder when requirements omitted', () => {
       const content = buildTicketContent('014', 'Default Req', 5);
-      assert.ok(content.includes('<!-- Describe what needs to be done. -->'), 'default placeholder present');
+      assert.ok(content.includes('<!-- 描述需要做什么。 -->'), 'default placeholder present');
     });
 
     // T01-03: requiresApproval must be written as the literal string "true"
@@ -200,7 +200,7 @@ describe('ticket-generator', () => {
     );
     assert.equal(result.status, 0, `exited ${result.status}: ${result.stderr}`);
     assert.ok(result.stdout.includes('Demo body'), `output should contain custom requirements: ${result.stdout}`);
-    assert.ok(!result.stdout.includes('<!-- Describe what needs to be done. -->'), 'placeholder should be absent');
+    assert.ok(!result.stdout.includes('<!-- 描述需要做什么。 -->'), 'placeholder should be absent');
   });
 
   // T01-03: --requires-approval must produce a ticket that ralph-loop.mjs's
@@ -240,5 +240,39 @@ describe('ticket-generator', () => {
 
   it('ticket-generator.mjs exists', () => {
     assert.equal(existsSync(join(root, 'bin', 'ticket-generator.mjs')), true);
+  });
+
+  it('CLI --dry-run --json emits a single-line JSON object without writing', () => {
+    const dir = makeTicketsDir('cli-json-dry-run', ['001-existing.md']);
+    const result = spawnSync(
+      'node',
+      [join(root, 'bin', 'ticket-generator.mjs'), '--title=JSON Dry Run', '--priority=3', '--dry-run', '--json'],
+      { encoding: 'utf8', env: { ...process.env, RALPH_TICKETS_DIR: dir } },
+    );
+    assert.equal(result.status, 0, `exited ${result.status}: ${result.stderr}`);
+    const lines = result.stdout.trim().split('\n');
+    assert.equal(lines.length, 1, '--json output must be a single line');
+    const parsed = JSON.parse(lines[0]);
+    assert.equal(parsed.schemaVersion, '1');
+    assert.equal(parsed.dryRun, true);
+    assert.ok(parsed.target.includes('002-json-dry-run.md'));
+    assert.ok(parsed.content.includes('id: 002'));
+    const files = readdirSync(dir).filter((f) => f !== '001-existing.md');
+    assert.equal(files.length, 0, 'dry-run --json should not write any file');
+  });
+
+  it('CLI --json (no dry-run) writes the ticket and reports filename', () => {
+    const dir = makeTicketsDir('cli-json-write', ['001-a.md']);
+    const result = spawnSync(
+      'node',
+      [join(root, 'bin', 'ticket-generator.mjs'), '--title=JSON Write', '--priority=8', '--json'],
+      { encoding: 'utf8', env: { ...process.env, RALPH_TICKETS_DIR: dir } },
+    );
+    assert.equal(result.status, 0, `exited ${result.status}: ${result.stderr}`);
+    const parsed = JSON.parse(result.stdout.trim());
+    assert.equal(parsed.schemaVersion, '1');
+    assert.equal(parsed.dryRun, false);
+    assert.equal(parsed.filename, '002-json-write.md');
+    assert.ok(existsSync(join(dir, parsed.filename)), 'file should have been written');
   });
 });

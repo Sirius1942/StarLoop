@@ -81,14 +81,14 @@ export function suggestTicket(rec) {
   const missingManifest = warnings.some((w) => w.includes('no package manifest'));
   const notGit     = warnings.some((w) => w.includes('not a git repository'));
 
-  if (missingReadme)   return `Add README.md to ${project}`;
-  if (missingManifest) return `Add package manifest to ${project}`;
-  if (notGit)          return `Initialize git repository in ${project}`;
-  if (!hasClaude)      return `Add CLAUDE.md context document to ${project}`;
-  if (!hasTests)       return `Add initial test suite to ${project}`;
+  if (missingReadme)   return `为 ${project} 添加 README.md`;
+  if (missingManifest) return `为 ${project} 添加包管理清单`;
+  if (notGit)          return `为 ${project} 初始化 git 仓库`;
+  if (!hasClaude)      return `为 ${project} 添加 CLAUDE.md 上下文文档`;
+  if (!hasTests)       return `为 ${project} 添加初始测试套件`;
   if (hasReadme && hasManifest && hasTests && hasClaude)
-    return `Audit and improve code quality in ${project}`;
-  return `Review and document ${project} internals`;
+    return `审计并改进 ${project} 的代码质量`;
+  return `审查并补充 ${project} 的内部文档`;
 }
 
 /**

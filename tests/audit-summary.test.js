@@ -80,4 +80,34 @@ describe('audit-summary CLI', () => {
       assert.ok(line.includes('claude-finish'), `unexpected non-finish line: ${line}`);
     }
   });
+
+  it('CLI --json emits a single-line JSON object with schemaVersion and entries', () => {
+    ensureFixtureLog();
+    const result = spawnSync('node', [join(root, 'bin', 'audit-summary.mjs'), '--json', '--last=50'], {
+      encoding: 'utf8',
+      cwd: root,
+      env: { ...process.env, RALPH_AUDIT_LOG: FIXTURE_LOG },
+    });
+    assert.equal(result.status, 0, `CLI exited ${result.status}: ${result.stderr}`);
+    const lines = result.stdout.trim().split('\n');
+    assert.equal(lines.length, 1, '--json output must be a single line');
+    const parsed = JSON.parse(lines[0]);
+    assert.equal(parsed.schemaVersion, '1');
+    assert.ok(Array.isArray(parsed.entries));
+    assert.ok(parsed.entries.length > 0);
+  });
+
+  it('CLI --json --event filters entries the same way as text mode', () => {
+    ensureFixtureLog();
+    const result = spawnSync('node', [join(root, 'bin', 'audit-summary.mjs'), '--json', '--event=claude-finish', '--last=50'], {
+      encoding: 'utf8',
+      cwd: root,
+      env: { ...process.env, RALPH_AUDIT_LOG: FIXTURE_LOG },
+    });
+    assert.equal(result.status, 0, `CLI exited ${result.status}: ${result.stderr}`);
+    const parsed = JSON.parse(result.stdout.trim());
+    for (const entry of parsed.entries) {
+      assert.equal(entry.event, 'claude-finish');
+    }
+  });
 });

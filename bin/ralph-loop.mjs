@@ -7,20 +7,44 @@ import { createHash } from 'node:crypto';
 import { hostname } from 'node:os';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const rootDir = resolve(__dirname, '..');
-const logsDir = join(rootDir, 'logs');
+/** Framework package root (StarLoop repo). Never treat this as a business instance. */
+const frameworkRoot = resolve(__dirname, '..');
+
+/** Parse --name=value before parseFlag exists (needed to resolve instance root first). */
+function earlyFlag(name) {
+  const prefix = `--${name}=`;
+  for (const arg of process.argv.slice(2)) {
+    if (arg.startsWith(prefix)) return arg.slice(prefix.length);
+  }
+  return null;
+}
+
+/**
+ * Instance root: independent loop project that references this framework.
+ * See .pb/design/starloop-framework-vs-instance.md
+ * Priority: --instance-root= → STARLOOP_INSTANCE_ROOT → process.cwd()
+ */
+const instanceRoot = resolve(
+  earlyFlag('instance-root')
+  ?? process.env.STARLOOP_INSTANCE_ROOT
+  ?? process.cwd(),
+);
+
+// Back-compat alias used throughout this file for "workspace root" (= instance).
+const rootDir = instanceRoot;
+
+const logsDir = join(instanceRoot, 'logs');
 // RALPH_AUDIT_LOG lets tests (and advanced users) redirect the audit log
 // without touching the real logs/ directory.
 const auditLog = process.env.RALPH_AUDIT_LOG
   ? resolve(process.env.RALPH_AUDIT_LOG)
   : join(logsDir, 'ralph-loop.audit.jsonl');
 
-// ── Load user config (optional) ───────────────────────────────────────────────
-// Users can copy starloop.config.example.mjs → starloop.config.mjs to set
-// extraAllowedPaths, extraSafetyRules, ticketsDir, etc. The file is gitignored.
+// ── Load user config from INSTANCE root (optional) ───────────────────────────
+// Copy starloop.config.example.mjs → <instance>/starloop.config.mjs
 let userConfig = {};
 try {
-  const cfgPath = join(rootDir, 'starloop.config.mjs');
+  const cfgPath = join(instanceRoot, 'starloop.config.mjs');
   if (existsSync(cfgPath)) {
     const mod = await import(cfgPath);
     userConfig = mod.default ?? {};
@@ -36,10 +60,10 @@ try {
 // Priority (highest first):
 //   1. RALPH_TICKETS_DIR env var  — single path, overrides everything
 //   2. config.ticketsGlob         — glob pattern like "projects/*/待办/starloop"
-//                                   relative to config.ticketsGlobRoot (or ARK root)
+//                                   relative to config.ticketsGlobRoot (or instance root)
 //   3. config.ticketsDirs         — explicit array of absolute paths
 //   4. config.ticketsDir          — single path (legacy / simple case)
-//   5. default: <starloop>/doc/tickets
+//   5. default: <instance>/doc/tickets
 //
 // All resolved dirs are created on demand when a ticket is written into them.
 
@@ -53,22 +77,22 @@ function resolveTicketsDirs() {
   if (userConfig.ticketsGlob) {
     const globRoot = userConfig.ticketsGlobRoot
       ? resolve(userConfig.ticketsGlobRoot)
-      : rootDir;
+      : instanceRoot;
     return expandGlob(globRoot, userConfig.ticketsGlob);
   }
 
   // 3. Array of explicit paths
   if (Array.isArray(userConfig.ticketsDirs) && userConfig.ticketsDirs.length > 0) {
-    return userConfig.ticketsDirs.map((p) => resolve(p));
+    return userConfig.ticketsDirs.map((p) => resolve(instanceRoot, p));
   }
 
   // 4. Single path (legacy)
   if (userConfig.ticketsDir) {
-    return [resolve(userConfig.ticketsDir)];
+    return [resolve(instanceRoot, userConfig.ticketsDir)];
   }
 
-  // 5. Default
-  return [join(rootDir, 'doc', 'tickets')];
+  // 5. Default — under the instance, never under the framework package
+  return [join(instanceRoot, 'doc', 'tickets')];
 }
 
 // Expand a glob pattern with a single '*' wildcard into matching directories.
@@ -107,6 +131,10 @@ const ticketsDir = ticketsDirs[0];
 // plane distinguishes audit entries by workerId. Purely a label today; no
 // network calls are made.
 const workerId = process.env.RALPH_WORKER_ID ?? userConfig.workerId ?? hostname();
+const engineTimeoutMs = Number.parseInt(
+  process.env.RALPH_ENGINE_TIMEOUT_MS ?? String(userConfig.engineTimeoutMs ?? 900_000),
+  10,
+);
 
 // ── TraceID generation (doc/design-traceability-and-control-center.md §1) ────
 //
@@ -158,24 +186,110 @@ function toW3CTraceparent(traceId) {
 
 // ── Engine adapter layer ──────────────────────────────────────────────────────
 //
-// StarLoop's wheels invoke an external CLI to do the actual work. Today only
-// Claude Code (`claude -p`) is supported; the project intends to support
-// additional engines (e.g. `codex`) later — see design doc §1.3. This is
-// deliberately a thin registry (which binary, which args), not an
-// agent-orchestration layer — that direction was explicitly rejected in
-// doc/design-agent-and-dashboard.md.
+// StarLoop's wheels invoke an external CLI to do the actual work. Engines
+// registered today: `codex` (`codex exec`), `claude-code` (`claude -p`), and
+// `codebuddy` (`codebuddy -p -y`). Selection prefers Codex when available
+// (override with --engine / RALPH_ENGINE / config.engine). This is deliberately
+// a thin registry (which binary, which args), not an agent-orchestration layer
+// — that direction was explicitly rejected in doc/design-agent-and-dashboard.md.
+// See design doc §1.3.
 const ENGINES = {
+  codex: {
+    binary: 'codex',
+    versionArgs: ['--version'],
+    // Non-interactive headless mode for automation:
+    // https://developers.openai.com/codex/noninteractive
+    // --full-auto skips interactive approvals so once/loop can run unattended.
+    buildArgs: (prompt) => ['exec', '--full-auto', prompt],
+    commandLabel: 'codex exec <prompt>',
+    promptLabel: 'Codex CLI (`codex exec`)',
+  },
   'claude-code': {
     binary: 'claude',
     versionArgs: ['--version'],
     buildArgs: (prompt) => ['-p', prompt],
+    commandLabel: 'claude -p <prompt>',
+    promptLabel: 'Claude Code (`claude -p`)',
+  },
+  codebuddy: {
+    binary: 'codebuddy',
+    versionArgs: ['--version'],
+    // Headless print mode; -y bypasses permission prompts so once/loop can run
+    // unattended (required for tool use under -p per CodeBuddy CLI docs).
+    // https://www.codebuddy.ai/docs/cli/headless
+    buildArgs: (prompt) => ['-p', '-y', prompt],
+    commandLabel: 'codebuddy -p -y <prompt>',
+    promptLabel: 'CodeBuddy Code (`codebuddy -p`)',
+  },
+  'first-officer': {
+    binary: 'ark-first-officer',
+    versionArgs: ['--version'],
+    buildArgs: () => ['run'],
+    commandLabel: 'ark-first-officer run',
+    promptLabel: '方舟号大副确定性执行器 (`ark-first-officer run`)',
   },
 };
 
+/** Preference order when no explicit engine is requested. */
+const ENGINE_PREFERENCE = ['codex', 'claude-code', 'codebuddy'];
+
 function getEngineVersion(engineName) {
   const engine = ENGINES[engineName];
+  if (!engine) return null;
   const result = spawnSync(engine.binary, engine.versionArgs, { encoding: 'utf8' });
+  if (result.error) return null;
   return (result.stdout || result.stderr || '').trim() || null;
+}
+
+/**
+ * True when the engine binary can be spawned and --version exits 0.
+ * A wrapper that crashes (e.g. missing native binary) counts as unavailable
+ * so we can fall through to the next preference.
+ */
+function isEngineAvailable(engineName) {
+  const engine = ENGINES[engineName];
+  if (!engine) return false;
+  const result = spawnSync(engine.binary, engine.versionArgs, { encoding: 'utf8' });
+  return !result.error && result.status === 0;
+}
+
+/**
+ * Resolve which engine to use for this run.
+ *
+ * Priority: explicit `requested` → `--engine=` / `RALPH_ENGINE` / `config.engine`
+ * → first available in ENGINE_PREFERENCE (codex, claude-code, then codebuddy).
+ *
+ * @param {string | null | undefined} requested
+ * @returns {string}
+ */
+function resolveEngine(requested) {
+  const explicit = requested
+    ?? parseFlag('engine', null)
+    ?? process.env.RALPH_ENGINE
+    ?? userConfig.engine
+    ?? null;
+
+  if (explicit) {
+    if (!ENGINES[explicit]) {
+      throw new Error(
+        `Unknown engine "${explicit}". Known engines: ${Object.keys(ENGINES).join(', ')}`,
+      );
+    }
+    if (!isEngineAvailable(explicit)) {
+      throw new Error(
+        `Engine "${explicit}" is not available (binary "${ENGINES[explicit].binary}" missing or broken).`,
+      );
+    }
+    return explicit;
+  }
+
+  for (const name of ENGINE_PREFERENCE) {
+    if (isEngineAvailable(name)) return name;
+  }
+  throw new Error(
+    `No execution engine available (tried: ${ENGINE_PREFERENCE.join(', ')}). `
+    + 'Install Codex CLI (`codex`), Claude Code (`claude`), or CodeBuddy (`codebuddy`).',
+  );
 }
 
 /**
@@ -183,7 +297,7 @@ function getEngineVersion(engineName) {
  * so the subprocess's own telemetry (if the user enables it) nests under
  * this invocation. Returns the raw spawnSync result.
  *
- * @param {string} engineName  key into ENGINES, e.g. 'claude-code'
+ * @param {string} engineName  key into ENGINES
  * @param {string} prompt
  * @param {{ traceId: string }} opts
  */
@@ -195,6 +309,8 @@ function invokeEngine(engineName, prompt, { traceId }) {
     cwd: rootDir,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: Number.isFinite(engineTimeoutMs) && engineTimeoutMs > 0 ? engineTimeoutMs : 900_000,
+    killSignal: 'SIGTERM',
     env: {
       ...process.env,
       TRACEPARENT: traceparent,
@@ -435,12 +551,12 @@ function buildChainContext(ticket, all) {
     .sort((a, b) => b.priority - a.priority);
 }
 
-function buildPrompt(ticket, allTickets = []) {
+function buildPrompt(ticket, allTickets = [], engine = 'claude-code') {
   const ticketLine = ticket
     ? `Prioritize this ticket: ${ticket.relPath}`
     : 'No open ticket was preselected; inspect doc/tickets and stop if none are open.';
 
-  // Task chain context: list completed prerequisites so claude understands the sequence.
+  // Task chain context: list completed prerequisites so the agent understands the sequence.
   const chain = buildChainContext(ticket, allTickets);
   const chainClause = chain.length > 0
     ? `\nTask chain context (completed prerequisites):\n${chain.map((t) => `- [done] ${t.id}: ${t.title ?? t.id}`).join('\n')}`
@@ -451,6 +567,7 @@ function buildPrompt(ticket, allTickets = []) {
   const cfgPaths = Array.isArray(userConfig.extraAllowedPaths) ? userConfig.extraAllowedPaths : [];
   const extraPaths = [...new Set([...cfgPaths, ...envPaths])];
 
+  const engineMeta = ENGINES[engine] ?? ENGINES['claude-code'];
   const extraPathsClause = extraPaths.length > 0
     ? ` The following additional paths are allowed: ${extraPaths.join(', ')}.`
     : '';
@@ -467,7 +584,7 @@ Goal:
 - Inspect doc/tickets in this queue repository.
 - ${ticketLine}${chainClause}
 - Implement exactly one open ticket end-to-end.
-- This ticket must be executed by Claude Code through this claude -p <prompt> run; manual completion is not valid.
+- This ticket must be executed by ${engineMeta.promptLabel} through this run; manual completion is not valid.
 - The default target is this queue repository.${extraPathsClause}
 - Preserve existing uncommitted work unless the selected ticket explicitly scopes the exact file.
 - Run targeted validation, including npm test in this queue repository.
@@ -519,28 +636,32 @@ Safety:
 }
 
 /**
- * Run one thinking-wheel iteration via claude -p.
- * Returns the claude exit code (0 = success, non-zero = failure).
+ * Run one thinking-wheel iteration via the selected engine.
+ * Returns the engine exit code (0 = success, non-zero = failure).
  *
- * @param {{ dryRun?: boolean }} opts
+ * @param {{ dryRun?: boolean, engine?: string }} opts
  * @returns {number}
  */
-function runThinking({ dryRun = false, engine = 'claude-code' } = {}) {
+function runThinking({ dryRun = false, engine } = {}) {
+  const selectedEngine = engine ?? resolveEngine();
+  const engineMeta = ENGINES[selectedEngine];
   const prompt = buildThinkingPrompt();
   const traceId = generateTraceId();
-  const versionText = getEngineVersion(engine);
+  const versionText = getEngineVersion(selectedEngine);
 
   appendAudit({
     event: dryRun ? 'thinking-dry-run' : 'thinking-start',
-    command: 'claude -p <thinking-prompt>',
+    command: engineMeta.commandLabel.replace('<prompt>', '<thinking-prompt>'),
     claudeVersion: versionText,
+    engineVersion: versionText,
     traceId,
-    engine,
+    engine: selectedEngine,
     workerId,
   });
 
   if (dryRun) {
-    console.log('[dry-run] Would run thinking wheel: claude -p <thinking-prompt>');
+    console.log(`[dry-run] Would run thinking wheel: ${engineMeta.commandLabel.replace('<prompt>', '<thinking-prompt>')}`);
+    console.log(`[dry-run] engine: ${selectedEngine}`);
     console.log(`[dry-run] traceId: ${traceId}`);
     console.log('[dry-run] Thinking prompt:');
     console.log(prompt);
@@ -548,7 +669,7 @@ function runThinking({ dryRun = false, engine = 'claude-code' } = {}) {
   }
 
   const startedAt = Date.now();
-  const result = invokeEngine(engine, prompt, { traceId });
+  const result = invokeEngine(selectedEngine, prompt, { traceId });
 
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
@@ -560,7 +681,7 @@ function runThinking({ dryRun = false, engine = 'claude-code' } = {}) {
     stdoutPreview: result.stdout?.slice(0, 1000) ?? '',
     stderrPreview: result.stderr?.slice(0, 1000) ?? '',
     traceId,
-    engine,
+    engine: selectedEngine,
     workerId,
   });
 
@@ -572,29 +693,33 @@ function appendAudit(event) {
   appendFileSync(auditLog, `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`);
 }
 
-function runClaude({ dryRun = false, assignee = null, engine = 'claude-code' } = {}) {
+function runClaude({ dryRun = false, assignee = null, engine } = {}) {
+  const selectedEngine = engine ?? resolveEngine();
+  const engineMeta = ENGINES[selectedEngine];
   const allTickets = listTickets();
   const ticket = allTickets.find(
     (t) => t.status === 'open' && !t.blocked && !t.awaitingApproval && isAccessible(t, assignee),
   );
-  const prompt = buildPrompt(ticket, allTickets);
+  const prompt = buildPrompt(ticket, allTickets, selectedEngine);
   const traceId = generateTraceId();
-  const versionText = getEngineVersion(engine);
+  const versionText = getEngineVersion(selectedEngine);
 
   appendAudit({
     event: dryRun ? 'dry-run' : 'claude-start',
-    command: 'claude -p <prompt>',
+    command: engineMeta.commandLabel,
     claudeVersion: versionText,
+    engineVersion: versionText,
     assignee: assignee ?? null,
     ticketId: ticket?.id ?? null,
     selectedTicket: ticket?.relPath ?? null,
     traceId,
-    engine,
+    engine: selectedEngine,
     workerId,
   });
 
   if (dryRun) {
-    console.log('[dry-run] Would run: claude -p <prompt>');
+    console.log(`[dry-run] Would run: ${engineMeta.commandLabel}`);
+    console.log(`[dry-run] engine: ${selectedEngine}`);
     console.log(`[dry-run] Selected ticket: ${ticket?.relPath ?? 'none'}`);
     console.log(`[dry-run] traceId: ${traceId}`);
     console.log('[dry-run] Prompt:');
@@ -603,14 +728,16 @@ function runClaude({ dryRun = false, assignee = null, engine = 'claude-code' } =
   }
 
   const startedAt = Date.now();
-  const result = invokeEngine(engine, prompt, { traceId });
+  const result = invokeEngine(selectedEngine, prompt, { traceId });
 
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
 
   appendAudit({
     event: 'claude-finish',
-    exitCode: result.status,
+    exitCode: result.status ?? 1,
+    errorCode: result.error?.code ?? null,
+    timedOut: result.error?.code === 'ETIMEDOUT',
     durationMs: Date.now() - startedAt,
     assignee: assignee ?? null,
     ticketId: ticket?.id ?? null,
@@ -618,7 +745,7 @@ function runClaude({ dryRun = false, assignee = null, engine = 'claude-code' } =
     stdoutPreview: result.stdout?.slice(0, 1000) ?? '',
     stderrPreview: result.stderr?.slice(0, 1000) ?? '',
     traceId,
-    engine,
+    engine: selectedEngine,
     workerId,
   });
 
@@ -632,10 +759,14 @@ function runClaude({ dryRun = false, assignee = null, engine = 'claude-code' } =
       ticketId: ticket.id,
     });
 
+    // Pass --instance-root explicitly rather than relying on inherited cwd —
+    // see .pb/design/starloop-framework-vs-instance.md §8.2: skill-review.mjs
+    // must resolve tickets/audit/skills from this same instance, not from
+    // wherever ralph-loop.mjs happened to be invoked from.
     const srResult = spawnSync(
       'node',
-      [join(__dirname, 'skill-review.mjs'), `--ticket-id=${ticket.id}`],
-      { cwd: rootDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      [join(__dirname, 'skill-review.mjs'), `--ticket-id=${ticket.id}`, `--instance-root=${instanceRoot}`],
+      { cwd: instanceRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     );
 
     if (srResult.stderr) process.stderr.write(srResult.stderr);
@@ -665,11 +796,17 @@ function readLastAuditEntry() {
   return null;
 }
 
-// Attempt to read queue name from package.json; fall back to the directory name.
+// Attempt to read queue name: instance package.json → config → instance dir name.
 function readQueueName() {
   try {
-    const pkg = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8'));
-    return pkg.name ?? null;
+    const pkg = JSON.parse(readFileSync(join(instanceRoot, 'package.json'), 'utf8'));
+    if (pkg.name) return pkg.name;
+  } catch {
+    // no instance package.json
+  }
+  if (userConfig.queueName) return userConfig.queueName;
+  try {
+    return basename(instanceRoot);
   } catch {
     return null;
   }
@@ -680,6 +817,7 @@ function printStatus(assignee = null, { compact = false, json = false } = {}) {
   const open = tickets.filter(
     (ticket) => ticket.status === 'open' && isAccessible(ticket, assignee),
   );
+  const runnable = open.filter((t) => !t.blocked && !t.awaitingApproval);
 
   const counts = {
     total: tickets.length,
@@ -694,7 +832,7 @@ function printStatus(assignee = null, { compact = false, json = false } = {}) {
       name: readQueueName() ?? 'unknown',
     },
     counts,
-    nextTicket: open[0]?.relPath ?? null,
+    nextTicket: runnable[0]?.relPath ?? null,
     auditLog: relative(rootDir, auditLog),
     generatedAt: new Date().toISOString(),
   };
@@ -715,21 +853,26 @@ function printStatus(assignee = null, { compact = false, json = false } = {}) {
       awaitingApprovalCount,
       deniedCount,
       doneCount: counts.done,
-      nextTicket: open[0]?.relPath ?? null,
+      nextTicket: runnable[0]?.relPath ?? null,
       hasActiveLock,
       lastAuditEntry: readLastAuditEntry(),
+      instanceRoot,
+      frameworkRoot,
+      queueName: base.queue.name,
     }));
     return;
   }
 
   if (compact) {
-    console.log(JSON.stringify(base));
+    console.log(JSON.stringify({ ...base, instanceRoot, frameworkRoot }));
     return;
   }
 
   console.log(JSON.stringify({
     schemaVersion: base.schemaVersion,
-    rootDir,
+    rootDir: instanceRoot,
+    instanceRoot,
+    frameworkRoot,
     assignee: assignee ?? null,
     queue: base.queue,
     counts,
@@ -941,7 +1084,7 @@ function createPlanTickets(spec, { dryRun = false, ticketsDir: dir, serial = fal
     const priority = item.priority ?? 40;
     const reqText = item.requirements ?? '';
     const fullId = `${id}-${slug}`;
-    const content = `---\nid: ${fullId}\nstatus: open\npriority: ${priority}\n${depsLine}${requiresApprovalLine}---\n\n# ${item.title}\n\n## Requirements\n\n${reqText || '<!-- Describe what needs to be done. -->'}\n\n## Completion Evidence\n\nThis ticket is complete only if:\n\n- It is executed via \`./bin/ralph-loop.mjs once\` using Claude Code (\`claude -p <prompt>\`).\n- \`logs/ralph-loop.audit.jsonl\` has matching \`claude-start\` and \`claude-finish\` entries for this ticket.\n- \`claude-finish.exitCode\` is \`0\`.\n- \`npm test\` passes in this queue repository.\n`;
+    const content = `---\nid: ${fullId}\nstatus: open\npriority: ${priority}\n${depsLine}${requiresApprovalLine}---\n\n# ${item.title}\n\n## 需求\n\n${reqText || '<!-- 描述需要做什么。 -->'}\n\n## 完成证据\n\n只有满足以下条件，这张票才算完成：\n\n- 通过 \`./bin/ralph-loop.mjs once\` 使用 Claude Code（\`claude -p <prompt>\`）执行。\n- \`logs/ralph-loop.audit.jsonl\` 中有匹配的 \`claude-start\` 和 \`claude-finish\` 记录。\n- \`claude-finish.exitCode\` 为 \`0\`。\n- 本队列仓库的 \`npm test\` 通过。\n`;
 
     if (dryRun) {
       console.log(`[dry-run] Would create: ${path}`);
@@ -998,7 +1141,7 @@ function printHelp() {
 Commands:
   status       Print ticket queue status as JSON
   next-ticket  Print the next open ticket path
-  once         Run one Claude Code iteration
+  once         Run one engine iteration (prefer: codex → claude-code → codebuddy)
   loop         Run bounded repeated iterations
   graph        Print ticket dependency DAG as JSON {nodes, edges}
   chain        Show task chains (connected tickets via deps)
@@ -1017,12 +1160,18 @@ plan options:
   --dry-run          Show what would be created without writing files
 
 Options:
-  --dry-run            Print the Claude prompt without invoking Claude Code
+  --instance-root=<path>  StarLoop instance project root (default: cwd /
+                          STARLOOP_INSTANCE_ROOT). Config, tickets, logs live here.
+                          The StarLoop repo is the framework only — see
+                          .pb/design/starloop-framework-vs-instance.md
+  --dry-run            Print the engine prompt without invoking the selected engine
+  --engine=<name>      Force engine: codex | claude-code | codebuddy
+                       (default: prefer codex, then claude-code, then codebuddy)
   --assignee=<id>      Worker identity; used to skip tickets locked by others
   --max-runs=<n>       Loop count for loop command, default 3
   --sleep=<seconds>    Delay between loop runs, default 5
   --auto-think         When the queue is empty during loop, invoke the thinking
-                       wheel (claude -p) to generate new tickets, then continue.
+                       wheel to generate new tickets, then continue.
                        Without this flag, loop exits with code 1 on empty queue.
   --summary            Output compact single-line JSON for status (no tickets array)
   --compact            Alias for --summary
@@ -1030,20 +1179,24 @@ Options:
                        for next-ticket: {found,path,id,priority,title,hasActiveLock}
 
 Environment variables:
+  STARLOOP_INSTANCE_ROOT  Equivalent to --instance-root=<path>
   RALPH_ASSIGNEE          Equivalent to --assignee=<id>
   RALPH_DRY_RUN=1         Equivalent to --dry-run
+  RALPH_ENGINE=<name>     Equivalent to --engine=<name> (codex | claude-code | codebuddy)
   RALPH_MAX_RUNS=<n>      Equivalent to --max-runs=<n>
   RALPH_SLEEP_SECONDS     Equivalent to --sleep=<seconds>
   RALPH_AUTO_THINK=1      Equivalent to --auto-think
-  RALPH_TICKETS_DIR       Override the tickets directory (default: doc/tickets)
+  RALPH_TICKETS_DIR       Override the tickets directory (default: <instance>/doc/tickets)
   RALPH_WORKER_ID         Label recorded on every audit entry (default: hostname)
+  RALPH_AUDIT_LOG         Override audit log path (default: <instance>/logs/ralph-loop.audit.jsonl)
 
 Traceability (doc/design-traceability-and-control-center.md):
   Every claude-start/claude-finish (and thinking-start/thinking-finish) audit
-  entry carries a unique traceId (ULID) and an engine name ("claude-code" is
-  the only engine today). The traceId is also derived into a W3C traceparent
-  value and passed to the claude subprocess via the TRACEPARENT env var, so
-  Claude Code's own OTel spans nest under it when telemetry is enabled.
+  entry carries a unique traceId (ULID) and an engine name ("codex",
+  "claude-code", or "codebuddy"). The traceId is also derived into a W3C
+  traceparent value and passed to the engine subprocess via the TRACEPARENT
+  env var, so the engine's own OTel spans nest under it when telemetry is
+  enabled.
 
 Approval gate (requiresApproval front-matter field):
   A ticket with "requiresApproval: true" is skipped by the scheduler
@@ -1096,7 +1249,12 @@ if (command === 'status') {
     console.log(ticket.relPath);
   }
 } else if (command === 'once') {
-  process.exit(runClaude({ dryRun: hasFlag('dry-run') || process.env.RALPH_DRY_RUN === '1', assignee }));
+  try {
+    process.exit(runClaude({ dryRun: hasFlag('dry-run') || process.env.RALPH_DRY_RUN === '1', assignee }));
+  } catch (err) {
+    console.error(`[ralph-loop] ${err.message}`);
+    process.exit(2);
+  }
 } else if (command === 'loop') {
   const maxRuns   = Number.parseInt(parseFlag('max-runs', process.env.RALPH_MAX_RUNS ?? '3'), 10);
   const sleepSeconds = Number.parseInt(parseFlag('sleep', process.env.RALPH_SLEEP_SECONDS ?? '5'), 10);
@@ -1109,7 +1267,13 @@ if (command === 'status') {
 
   for (let run = 1; run <= maxRuns; run += 1) {
     console.log(`== Ralph loop run ${run}/${maxRuns} ==`);
-    const exitCode = runClaude({ dryRun: isDryRun, assignee });
+    let exitCode;
+    try {
+      exitCode = runClaude({ dryRun: isDryRun, assignee });
+    } catch (err) {
+      console.error(`[ralph-loop] ${err.message}`);
+      process.exit(2);
+    }
 
     if (exitCode === 0) {
       // Successful execution — reset the thinking guard for the next run.

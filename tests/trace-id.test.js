@@ -46,11 +46,20 @@ function makeTicketsDir(base, name = '001-trace-test') {
   return dir;
 }
 
+// `--version` always succeeds regardless of exitCode — otherwise a non-zero
+// exitCode shim makes isEngineAvailable('claude-code') report unavailable,
+// and ralph-loop.mjs falls through to a REAL installed engine (codex/codebuddy)
+// against this test's temp ticket. See tests/skill-review-hook.test.js for the
+// same fix applied after this was caught in practice.
 function makeFakeClaude(base, { exitCode = 0 } = {}) {
   const binDir = join(base, 'fake-bin');
   mkdirSync(binDir, { recursive: true });
   const shimPath = join(binDir, 'claude');
-  writeFileSync(shimPath, `#!/bin/sh\nexit ${exitCode}\n`, 'utf8');
+  writeFileSync(
+    shimPath,
+    `#!/bin/sh\nif [ "$1" != "-p" ]; then echo "fake-claude 0.0.0"; exit 0; fi\nexit ${exitCode}\n`,
+    'utf8',
+  );
   chmodSync(shimPath, 0o755);
   return binDir;
 }
@@ -103,6 +112,7 @@ describe('trace-id: dry-run', () => {
     const dryRunEntry = entries.find((e) => e.event === 'dry-run');
     assert.ok(dryRunEntry, 'expected a dry-run audit entry');
     assert.ok(ULID_RE.test(dryRunEntry.traceId), `traceId "${dryRunEntry.traceId}" is not a valid ULID`);
+    assert.equal(dryRunEntry.schemaVersion, '1');
     assert.equal(dryRunEntry.engine, 'claude-code');
     assert.ok(dryRunEntry.workerId, 'expected workerId to be set');
   });

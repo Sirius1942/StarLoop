@@ -17,6 +17,7 @@
  *   node bin/starwatch-reporter.mjs sync                # push status+audit, submit pending
  *                                                        # approvals, pull back decisions
  *   node bin/starwatch-reporter.mjs sync --dry-run       # print what would be sent, no network
+ *   node bin/starwatch-reporter.mjs sync --dry-run --json # same, as a single-line JSON object
  *
  * Configuration (starloop.config.mjs `starwatch` key, or env vars):
  *   STARWATCH_URL         Base URL of the StarWatch server, e.g. http://mac-mini.local:4173
@@ -35,20 +36,36 @@ import { spawnSync } from 'node:child_process';
 import { hostname } from 'node:os';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const rootDir = resolve(__dirname, '..');
+const frameworkRoot = resolve(__dirname, '..');
+
+function earlyFlag(name) {
+  const prefix = `--${name}=`;
+  for (const arg of process.argv.slice(2)) {
+    if (arg.startsWith(prefix)) return arg.slice(prefix.length);
+  }
+  return null;
+}
+
+/** Instance root — same rules as ralph-loop.mjs (framework vs instance). */
+const instanceRoot = resolve(
+  earlyFlag('instance-root')
+  ?? process.env.STARLOOP_INSTANCE_ROOT
+  ?? process.cwd(),
+);
+
 const stateDir = process.env.STARWATCH_STATE_DIR
   ? resolve(process.env.STARWATCH_STATE_DIR)
-  : join(rootDir, '.starwatch');
+  : join(instanceRoot, '.starwatch');
 const statePath = join(stateDir, 'state.json');
 const approvalsCachePath = process.env.STARWATCH_APPROVALS_CACHE
   ? resolve(process.env.STARWATCH_APPROVALS_CACHE)
   : join(stateDir, 'approvals-cache.json');
 
-// ── Config resolution ──────────────────────────────────────────────────────────
+// ── Config resolution (from instance root) ───────────────────────────────────
 
 let userConfig = {};
 try {
-  const cfgPath = join(rootDir, 'starloop.config.mjs');
+  const cfgPath = join(instanceRoot, 'starloop.config.mjs');
   if (existsSync(cfgPath)) {
     const mod = await import(cfgPath);
     userConfig = mod.default ?? {};
@@ -89,9 +106,17 @@ function saveState(state) {
 //    as bin/starloop-dashboard.mjs — no importing of its private internals) ──
 
 function readLocalStatus() {
-  const result = spawnSync('node', [join(__dirname, 'ralph-loop.mjs'), 'status'], {
+  const result = spawnSync('node', [
+    join(__dirname, 'ralph-loop.mjs'),
+    'status',
+    `--instance-root=${instanceRoot}`,
+  ], {
     encoding: 'utf8',
-    cwd: rootDir,
+    cwd: instanceRoot,
+    env: {
+      ...process.env,
+      STARLOOP_INSTANCE_ROOT: instanceRoot,
+    },
   });
   if (result.status !== 0) throw new Error(`ralph-loop status failed: ${result.stderr}`);
   return JSON.parse(result.stdout);
@@ -99,7 +124,7 @@ function readLocalStatus() {
 
 const auditLogPath = process.env.RALPH_AUDIT_LOG
   ? resolve(process.env.RALPH_AUDIT_LOG)
-  : join(rootDir, 'logs', 'ralph-loop.audit.jsonl');
+  : join(instanceRoot, 'logs', 'ralph-loop.audit.jsonl');
 
 // Append one line to the local audit log — same append-only JSONL format
 // ralph-loop.mjs itself uses. Used only for the approval-denied event below;
@@ -174,21 +199,64 @@ async function cmdRegister() {
 
 function readQueueNameSafe() {
   try {
-    return JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8')).name ?? null;
+    return JSON.parse(readFileSync(join(instanceRoot, 'package.json'), 'utf8')).name ?? null;
   } catch {
     return null;
   }
 }
 
-async function cmdSync({ dryRun = false } = {}) {
+/**
+ * Read a ticket's title and Requirements body for the approval payload
+ * (design/shared-traceability-and-approval-protocol.md §3.3, T02-01).
+ *
+ * Returns { ticketTitle, ticketBody } with either key omitted when it can't
+ * be determined (missing file, no `# Title` line, no `## Requirements`
+ * section) — this must never throw; a malformed ticket just means a thinner
+ * payload, not a broken sync.
+ *
+ * ticketBody is the Requirements section only (stops at the next `##`
+ * heading, e.g. `## Completion Evidence`), so reviewers see "what to do"
+ * without the boilerplate acceptance-criteria text.
+ */
+function readTicketContentForApproval(path) {
+  let text;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch {
+    return {};
+  }
+  const body = text.replace(/^---[\s\S]*?---\n/, '');
+  const result = {};
+  const titleMatch = body.match(/^#\s+(.+)/m);
+  if (titleMatch) result.ticketTitle = titleMatch[1].trim();
+  const reqMatch = body.match(/^##\s+(?:Requirements|需求)\s*\n([\s\S]*)/m);
+  if (reqMatch) {
+    const rest = reqMatch[1];
+    const nextHeadingAt = rest.search(/\n##\s+\S/);
+    const section = nextHeadingAt === -1 ? rest : rest.slice(0, nextHeadingAt);
+    const trimmed = section.trim();
+    if (trimmed) result.ticketBody = trimmed;
+  }
+  return result;
+}
+
+async function cmdSync({ dryRun = false, jsonMode = false } = {}) {
   if (!starwatchUrl) {
-    console.log('[starwatch-reporter] STARWATCH_URL not configured — sync is a no-op.');
+    if (jsonMode) {
+      console.log(JSON.stringify({ schemaVersion: '1', ok: true, noop: true, reason: 'STARWATCH_URL not configured' }));
+    } else {
+      console.log('[starwatch-reporter] STARWATCH_URL not configured — sync is a no-op.');
+    }
     return 0;
   }
 
   const state = loadState();
   if (!state.token) {
-    console.log('[starwatch-reporter] not registered yet — run: node bin/starwatch-reporter.mjs register');
+    if (jsonMode) {
+      console.log(JSON.stringify({ schemaVersion: '1', ok: true, noop: true, reason: 'not registered yet' }));
+    } else {
+      console.log('[starwatch-reporter] not registered yet — run: node bin/starwatch-reporter.mjs register');
+    }
     return 0;
   }
 
@@ -196,7 +264,11 @@ async function cmdSync({ dryRun = false } = {}) {
   try {
     localStatus = readLocalStatus();
   } catch (err) {
-    console.error(`[starwatch-reporter] could not read local status: ${err.message}`);
+    if (jsonMode) {
+      console.log(JSON.stringify({ schemaVersion: '1', ok: false, error: `could not read local status: ${err.message}` }));
+    } else {
+      console.error(`[starwatch-reporter] could not read local status: ${err.message}`);
+    }
     return 0; // best-effort — never a hard failure
   }
 
@@ -209,9 +281,19 @@ async function cmdSync({ dryRun = false } = {}) {
   );
 
   if (dryRun) {
-    console.log('[dry-run] Would sync to', starwatchUrl);
-    console.log('[dry-run] auditDelta entries:', auditDelta.length);
-    console.log('[dry-run] new approval requests to submit:', gatedTickets.map((t) => t.id));
+    if (jsonMode) {
+      console.log(JSON.stringify({
+        schemaVersion: '1',
+        dryRun: true,
+        starwatchUrl,
+        auditDeltaCount: auditDelta.length,
+        newApprovalRequests: gatedTickets.map((t) => t.id),
+      }));
+    } else {
+      console.log('[dry-run] Would sync to', starwatchUrl);
+      console.log('[dry-run] auditDelta entries:', auditDelta.length);
+      console.log('[dry-run] new approval requests to submit:', gatedTickets.map((t) => t.id));
+    }
     return 0;
   }
 
@@ -225,7 +307,7 @@ async function cmdSync({ dryRun = false } = {}) {
           ticketId: t.id,
           traceId: latestTrace,
           summary: t.title ?? t.id,
-          payload: { path: t.path },
+          payload: { path: t.path, ...readTicketContentForApproval(t.path) },
         },
       });
       state.submittedApprovals[t.id] = created.approvalId;
@@ -315,16 +397,17 @@ is unreachable, sync logs a warning and exits 0.
 const command = process.argv[2] ?? 'help';
 const cliArgs = process.argv.slice(3);
 const dryRun = cliArgs.includes('--dry-run');
+const jsonMode = cliArgs.includes('--json');
 
 const isMain = fileURLToPath(import.meta.url) === resolve(process.argv[1] ?? '');
 if (isMain) {
   if (command === 'register') {
     process.exit(await cmdRegister());
   } else if (command === 'sync') {
-    process.exit(await cmdSync({ dryRun }));
+    process.exit(await cmdSync({ dryRun, jsonMode }));
   } else {
     printHelp();
   }
 }
 
-export { cmdRegister, cmdSync, loadState, saveState, loadJson, saveJson, statePath, approvalsCachePath };
+export { cmdRegister, cmdSync, loadState, saveState, loadJson, saveJson, statePath, approvalsCachePath, readTicketContentForApproval };
